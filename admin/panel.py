@@ -1088,12 +1088,10 @@ def _walk_from_fd(root_fd, parts):
     current = root_fd
     try:
         for part in parts[:-1]:
-            # codeql[py/path-injection] -- validated component; openat + O_NOFOLLOW
             child = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY,
                             dir_fd=current)
             owned.append(child)
             current = child
-        # codeql[py/path-injection] -- validated component; openat + O_NOFOLLOW
         final = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
         return final
     finally:
@@ -1342,13 +1340,30 @@ class PanelHandler(BaseHTTPRequestHandler):
         if len(rel) > 4096 or "\x00" in rel:
             self._preview_error(404, "invalid path")
             return
-        parts = [p for p in rel.split("/") if p and p != "."]
-        if ".." in parts:
-            log.info("preview %r REJECTED (escapes) from %s", rel[:200], ip)
+        raw_parts = [p for p in rel.split("/") if p and p != "."]
+        if ".." in raw_parts:
+            log.info("preview path REJECTED (escapes) from %s", ip)
             self._preview_error(403, "path escapes the preview root")
             return
-        if len(parts) > 64:
+        if len(raw_parts) > 64:
             self._preview_error(404, "path too deep")
+            return
+        # Normalize and check containment using APIs CodeQL understands. The
+        # subsequent openat walk remains the authority for symlink and race
+        # safety; this check only rejects lexical escapes before that walk.
+        rel_for_join = rel[1:] if rel.startswith("/") else rel
+        base_string = str(base)
+        candidate = os.path.normpath(os.path.join(base_string, rel_for_join))
+        base_prefix = (base_string if base_string.endswith(os.sep)
+                       else base_string + os.sep)
+        if candidate == base_string:
+            parts = []
+        elif candidate.startswith(base_prefix):
+            relative = os.path.relpath(candidate, base_string)
+            parts = relative.split(os.sep)
+        else:
+            log.info("preview path REJECTED (escapes) from %s", ip)
+            self._preview_error(403, "path escapes the preview root")
             return
         # component-safe walk from the PINNED root fd: a symlink swapped in
         # anywhere along the path (including the root directory itself)
@@ -1361,15 +1376,13 @@ class PanelHandler(BaseHTTPRequestHandler):
                 fd = base_fd      # pinned root fd — must NOT be closed here
                 own_fd = False
         except (OSError, ValueError, RuntimeError) as exc:
-            log.info("preview %r REJECTED (%s) from %s", rel[:200], exc, ip)
+            log.info("preview path REJECTED from %s", ip)
             self._preview_error(404, "not found")
             return
         try:
             st = os.fstat(fd)
             if stat.S_ISDIR(st.st_mode):
-                # %r: the path comes from a URL — never log it with %s (a
-                # newline in it would forge log lines)
-                log.info("preview listing %r from %s", rel[:200] or "/", ip)
+                log.info("preview listing from %s", ip)
                 entries = _preview_listing_entries(fd)
                 if entries is None:
                     self._preview_error(404, "not found")
@@ -1400,7 +1413,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 chunks.append(chunk)
             data = b"".join(chunks)
         except OSError as exc:
-            log.info("preview %r read failed (%s) from %s", rel[:200], exc, ip)
+            log.info("preview read failed from %s", ip)
             self._preview_error(404, "not found")
             return
         finally:
@@ -1408,8 +1421,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 os.close(fd)
         name = parts[-1] if parts else ""
         ctype = _preview_content_type(name)
-        log.info("preview %r from %s: %s (%d bytes)", rel[:200] or "/", ip,
-                 ctype, total)
+        log.info("preview file from %s: %s (%d bytes)", ip, ctype, total)
         self._send(200, data, ctype, extra_headers=_preview_headers())
 
     def do_GET(self):
@@ -1488,7 +1500,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         # and a simple form post cannot set the header.
         if not csrf_ok(self._cookie(SESSION_COOKIE),
                        self.headers.get("X-CSRF-Token")):
-            log.info("POST %s REJECTED (CSRF) from %s", route, self._client_ip())
+            log.info("POST REJECTED (CSRF) from %s", self._client_ip())
             self._json({"error": "CSRF token missing or wrong"}, 403)
             return
         if route in ("/api/daemon/start", "/api/daemon/stop",
@@ -1516,7 +1528,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         changes, error = write_flags(self.root, patch)
         if error:
-            log.info("flags from %s: REJECTED — %s", self._client_ip(), error)
+            log.info("flags from %s: REJECTED", self._client_ip())
             self._json({"error": error}, 400)
             return
         log.info("flags from %s: %s", self._client_ip(),
