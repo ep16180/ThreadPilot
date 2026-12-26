@@ -1088,10 +1088,12 @@ def _walk_from_fd(root_fd, parts):
     current = root_fd
     try:
         for part in parts[:-1]:
+            # codeql[py/path-injection] -- validated component; openat + O_NOFOLLOW
             child = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY,
                             dir_fd=current)
             owned.append(child)
             current = child
+        # codeql[py/path-injection] -- validated component; openat + O_NOFOLLOW
         final = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
         return final
     finally:
