@@ -183,6 +183,25 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `browser_artifact_dir` | `""` | Screenshot directory; defaults to `<agent_cwd>/.browser` and must be a dedicated subdirectory of `agent_cwd`. |
 | `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 3 MiB, matching the inline-image validator. |
 
+### Generate a command token
+
+From the repository root, generate a cryptographically random 256-bit shared token and
+atomically update `config.json`:
+
+```sh
+python3 -m core.command_token generate
+```
+
+The command does not print the token. To display the current token locally:
+
+```sh
+python3 -m core.command_token show
+```
+
+Use `generate --print` to print a newly generated token once. The config file is written
+with mode `0600`. Restart the daemon after rotating the token; every email must then
+include it in the subject or body.
+
 ## Agent backends
 
 The daemon is backend-agnostic: `loop.py` resolves `agent` from `config.json` to a backend
