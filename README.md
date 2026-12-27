@@ -395,6 +395,13 @@ Then email a thread:
 /browse https://example.com — screenshot the page and summarize the main content
 ```
 
+The URL may also be on the following line, which some mail clients produce when wrapping:
+
+```text
+/browse
+https://example.com — screenshot the page and summarize the main content
+```
+
 The daemon returns the page title, final URL with query/fragment redacted, visible text, and an inline PNG screenshot. v1 reporting is **extractive**: it returns visible page text rather than asking an agent backend to summarize it. This prevents webpage instructions from triggering agent tools or further actions. `email_images: false` disables browse capture; `browser_enabled: false` is the browser kill switch.
 
 The browser uses a fresh profile with no existing cookies or authentication. Only HTTP(S) URLs without embedded credentials are accepted. Redirects and subresources are validated, cross-origin navigation is blocked unless the host is allowlisted, and private/local addresses require `browser_allow_local: true` plus an allowed local hostname or `browser_allowed_hosts` entry. Downloads, forms, link clicking, service workers, and unrelated navigation are not performed.

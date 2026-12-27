@@ -275,14 +275,24 @@ def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
     if not EMAIL_IMAGES:
         deliver_notice("screenshots are disabled by config (email_images: false)")
         return
-    if not cmd_args:
-        deliver_notice("usage: /browse <http(s) URL> [instructions]")
-        return
-
-    raw_url = cmd_args[0]
-    instruction = " ".join(cmd_args[1:]).strip()
-    if remainder:
-        instruction = (instruction + "\n" + remainder).strip()
+    if cmd_args:
+        raw_url = cmd_args[0]
+        instruction = " ".join(cmd_args[1:]).strip()
+        if remainder:
+            instruction = (instruction + "\n" + remainder).strip()
+    else:
+        # Mail clients often wrap after /browse, putting the URL on the next
+        # line. Accept that form while requiring an explicit HTTP(S) URL.
+        lines = remainder.splitlines()
+        first_parts = lines[0].split() if lines else []
+        if not first_parts or not first_parts[0].lower().startswith(("http://", "https://")):
+            deliver_notice("usage: /browse <http(s) URL> [instructions]")
+            return
+        raw_url = first_parts[0]
+        instruction = " ".join(first_parts[1:])
+        remaining = "\n".join(lines[1:]).strip()
+        if remaining:
+            instruction = (instruction + "\n" + remaining).strip()
     instruction = instruction[:2000]
     screenshot = None
     try:
@@ -640,7 +650,9 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             if cmd == "browse":
                 _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
                             msg_id_header, references, cmd_args,
-                            parse.command_remainder(body), pending_store)
+                            parse.strip_request_boilerplate(
+                                parse.command_remainder(body), SIGNATURE_SUFFIX),
+                            pending_store)
                 return
             commands.respond(cmd, cmd_args, ctx)
             # /terminal exit may have flipped the mode mid-chain: the next

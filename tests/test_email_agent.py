@@ -5889,6 +5889,7 @@ _browse_originals = {
     "BROWSER_MAX_SCREENSHOT_BYTES": dispatch.BROWSER_MAX_SCREENSHOT_BYTES,
     "EMAIL_IMAGES": dispatch.EMAIL_IMAGES,
     "COMMAND_TOKEN": dispatch.COMMAND_TOKEN,
+    "SIGNATURE_SUFFIX": dispatch.SIGNATURE_SUFFIX,
 }
 _orig_browse_capture = browser_mod.capture
 _orig_browse_send = core_gmail.send_reply
@@ -5994,6 +5995,7 @@ try:
         dispatch.BROWSER_MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
         dispatch.EMAIL_IMAGES = True
         dispatch.COMMAND_TOKEN = ""
+        dispatch.SIGNATURE_SUFFIX = ["Sincerely,", "*Test User*"]
         core_pending.PENDING_FILE = Path(_td_browse) / "pending.json"
         core_sessions.SESSIONS_FILE = Path(_td_browse) / "sessions.json"
         _browse_calls = []
@@ -6048,14 +6050,26 @@ try:
                                 _browse_threads, qwen)
         check("browse invalid URL returns error without capture",
               len(_browse_calls) == 1 and "browse error" in _browse_sends[-1][0])
+        _browse_svc.u.msgs.raws["browse-4"] = cmd_msg_raw(
+            "/browse\nhttps://public.example/start what is this about\n"
+            "Sincerely,\n*Test User*")
+        _browse_svc.u.msgs.threads["browse-4"] = "t-browse-4"
+        dispatch.handle_message(_browse_svc, {"id": "browse-4"}, LABELS,
+                                _browse_threads, qwen)
+        check("browse accepts URL on the following line and strips signature",
+              _browse_calls[-1][0] == "https://public.example/start"
+              and "browse report" in _browse_sends[-1][0]
+              and "what is this about" in _browse_sends[-1][0]
+              and "Test User" not in _browse_sends[-1][0])
         dispatch.BROWSER_ENABLED = False
+        _calls_before_disabled = len(_browse_calls)
         _browse_svc.u.msgs.raws["browse-3"] = cmd_msg_raw(
             "/browse https://public.example/")
         _browse_svc.u.msgs.threads["browse-3"] = "t-browse-3"
         dispatch.handle_message(_browse_svc, {"id": "browse-3"}, LABELS,
                                 _browse_threads, qwen)
         check("browse disabled returns notice without capture",
-              len(_browse_calls) == 1 and "disabled" in _browse_sends[-1][0])
+              len(_browse_calls) == _calls_before_disabled and "disabled" in _browse_sends[-1][0])
 finally:
     browser_mod.socket.getaddrinfo = _orig_browse_getaddrinfo
     browser_mod.capture = _orig_browse_capture
