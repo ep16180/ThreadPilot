@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#0071E3"/>
+  <path d="M216 120H296Q306 120 306 130V170Q306 180 296 180H216Q206 180 206 170V130Q206 120 216 120ZM218 132L256 162L294 132" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/>
+  <text x="256" y="400" font-family="Arial, Helvetica, sans-serif" font-weight="700" text-anchor="middle" font-size="170" fill="#FFFFFF">E2C</text>
+</svg>

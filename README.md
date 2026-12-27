@@ -583,6 +583,10 @@ python admin/panel.py --port 9000     # change the port
   in an isolated origin — no cookies, no panel API access (credentialed fetches
   fail), no top navigation, no form posts. Path containment is enforced after
   symlink resolution; the endpoint is read-only (no upload/write/delete).
+- **Branding:** `admin/browser.svg` is the public `/favicon.svg` and the header/login
+  icon. It is kept identical to `assets/project-logo.svg`. The remaining `assets/`
+  files are logo concepts/source artwork and are not exposed through a general
+  asset-serving endpoint.
 
 The daemon-control and update buttons are confirm-guarded in the UI; the
 underlying actions are dry-runnable (`run_daemon_action(..., dry_run=True)` /

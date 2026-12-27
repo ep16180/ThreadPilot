@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="keyShadow" x="-15%" y="-15%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="20" stdDeviation="16" flood-color="#18181B" flood-opacity="0.32"/>
+    </filter>
+    <linearGradient id="darkSkirt" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#27272A"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <linearGradient id="orangeSkirt" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#9A3412"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#E5E4DF"/>
+  <!-- Architectural grid & copper PCB bus connecting the two keys -->
+  <g stroke="#D4D2CA" stroke-width="2">
+    <line x1="512" y1="0" x2="512" y2="1024"/>
+    <line x1="0" y1="512" x2="1024" y2="512"/>
+  </g>
+  <!-- Copper circuit trace beneath keycaps -->
+  <path d="M 294,650 L 294,768 L 730,768 L 730,650" fill="none" stroke="#B45309" stroke-width="18" stroke-linecap="square" stroke-linejoin="miter"/>
+  <circle cx="294" cy="768" r="18" fill="#E5E4DF" stroke="#B45309" stroke-width="10"/>
+  <circle cx="512" cy="768" r="18" fill="#B45309"/>
+  <circle cx="730" cy="768" r="18" fill="#E5E4DF" stroke="#B45309" stroke-width="10"/>
+
+  <!-- Left Keycap: Charcoal (Mail) -->
+  <g transform="translate(136, 300)" filter="url(#keyShadow)">
+    <rect x="0" y="0" width="316" height="332" rx="34" fill="url(#darkSkirt)"/>
+    <!-- Top sculpted face -->
+    <rect x="26" y="18" width="264" height="254" rx="26" fill="#27272A" stroke="#3F3F46" stroke-width="4"/>
+    <rect x="38" y="28" width="240" height="224" rx="20" fill="#18181B"/>
+    <!-- Envelope Legend -->
+    <rect x="82" y="88" width="152" height="104" rx="10" fill="none" stroke="#FAFAFA" stroke-width="12"/>
+    <polyline points="86,94 158,148 230,94" fill="none" stroke="#FAFAFA" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Keycap sublegend -->
+    <text x="58" y="230" font-family="Helvetica Neue, Arial, sans-serif" font-weight="700" font-size="22" letter-spacing="2" fill="#71717A">MAIL</text>
+  </g>
+
+  <!-- Right Keycap: Safety Orange (Execute) -->
+  <g transform="translate(572, 300)" filter="url(#keyShadow)">
+    <rect x="0" y="0" width="316" height="332" rx="34" fill="url(#orangeSkirt)"/>
+    <!-- Top sculpted face -->
+    <rect x="26" y="18" width="264" height="254" rx="26" fill="#F97316" stroke="#FDBA74" stroke-opacity="0.6" stroke-width="4"/>
+    <rect x="38" y="28" width="240" height="224" rx="20" fill="#EA580C"/>
+    <!-- Terminal Prompt Legend '>_' -->
+    <polyline points="96,102 146,140 96,178" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="square" stroke-linejoin="miter"/>
+    <line x1="164" y1="178" x2="220" y2="178" stroke="#FFFFFF" stroke-width="16" stroke-linecap="square"/>
+    <!-- Keycap sublegend -->
+    <text x="58" y="230" font-family="Helvetica Neue, Arial, sans-serif" font-weight="700" font-size="22" letter-spacing="2" fill="#FFEDD5">EXEC</text>
+  </g>
+
+  <!-- Industrial arrow bridge between the two keycaps -->
+  <polygon points="484,432 540,466 484,500" fill="#18181B"/>
+  <text x="512" y="868" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-weight="800" font-size="28" letter-spacing="10" fill="#27272A">EMAIL-TO-COMPUTER</text>
+</svg>

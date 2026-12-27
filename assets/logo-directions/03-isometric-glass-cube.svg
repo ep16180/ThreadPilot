@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B19"/>
+      <stop offset="50%" stop-color="#0F1733"/>
+      <stop offset="100%" stop-color="#171E42"/>
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="52%" r="42%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>
+      <stop offset="60%" stop-color="#6366F1" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cubeTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B496E"/>
+      <stop offset="100%" stop-color="#252F4A"/>
+    </linearGradient>
+    <linearGradient id="cubeLeft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#252F4A"/>
+      <stop offset="100%" stop-color="#151C2E"/>
+    </linearGradient>
+    <linearGradient id="cubeRight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1A2238"/>
+      <stop offset="100%" stop-color="#0E1322"/>
+    </linearGradient>
+    <linearGradient id="glassEnv" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.88"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="glassFlap" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45"/>
+    </linearGradient>
+    <filter id="drop3" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#020617" flood-opacity="0.75"/>
+    </filter>
+    <filter id="emeraldGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg3)"/>
+  <circle cx="512" cy="512" r="440" fill="url(#coreGlow)"/>
+
+  <!-- Isometric Workstation Cube Base -->
+  <g filter="url(#drop3)">
+    <!-- Top face: center (512, 470), width +-280, height +-160 -->
+    <polygon points="512,310 792,470 512,630 232,470" fill="url(#cubeTop)" stroke="#64748B" stroke-opacity="0.45" stroke-width="2"/>
+    <!-- Left face -->
+    <polygon points="232,470 512,630 512,860 232,700" fill="url(#cubeLeft)" stroke="#475569" stroke-opacity="0.4" stroke-width="2"/>
+    <!-- Right face -->
+    <polygon points="512,630 792,470 792,700 512,860" fill="url(#cubeRight)" stroke="#334155" stroke-opacity="0.4" stroke-width="2"/>
+
+    <!-- Glowing slot opening on top face -->
+    <polygon points="392,470 512,402 632,470 512,538" fill="#090D1A" stroke="#38BDF8" stroke-width="3" stroke-opacity="0.7"/>
+    <!-- Subtle ventilation / port details on left & right faces -->
+    <g stroke="#38BDF8" stroke-opacity="0.35" stroke-width="4" stroke-linecap="round">
+      <line x1="286" y1="620" x2="366" y2="666"/>
+      <line x1="286" y1="648" x2="366" y2="694"/>
+      <line x1="286" y1="676" x2="366" y2="722"/>
+    </g>
+    <!-- Glowing terminal chevron on right isometric face -->
+    <g filter="url(#emeraldGlow)" transform="translate(592, 624) skewY(-30)">
+      <polyline points="0,0 44,28 0,56" fill="none" stroke="#34D399" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="56" y1="56" x2="108" y2="56" stroke="#34D399" stroke-width="11" stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- Floating Isometric Frosted Glass Envelope docking into the top slot -->
+  <g filter="url(#drop3)">
+    <!-- Back glass plate of envelope tilted in iso plane -->
+    <polygon points="354,230 670,230 670,430 512,516 354,430" fill="url(#glassEnv)" stroke="#BAE6FD" stroke-width="3.5"/>
+    <!-- Inner glowing data line inside glass -->
+    <line x1="412" y1="364" x2="612" y2="364" stroke="#E0F2FE" stroke-width="6" stroke-linecap="round" stroke-opacity="0.55"/>
+    <line x1="442" y1="396" x2="582" y2="396" stroke="#E0F2FE" stroke-width="6" stroke-linecap="round" stroke-opacity="0.35"/>
+    <!-- Envelope flap -->
+    <polygon points="354,230 670,230 512,356" fill="url(#glassFlap)" stroke="#E0F2FE" stroke-width="3"/>
+    <!-- Specular shine diagonal -->
+    <polygon points="376,232 456,232 372,410 356,396" fill="#FFFFFF" fill-opacity="0.18"/>
+  </g>
+</svg>

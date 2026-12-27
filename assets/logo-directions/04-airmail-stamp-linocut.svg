@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <mask id="stampPerf">
+      <rect x="0" y="0" width="1024" height="1024" fill="black"/>
+      <rect x="136" y="136" width="752" height="752" rx="10" fill="white"/>
+      <!-- Punch circular perforations along all 4 edges -->
+      <g fill="black">
+        <circle cx="176" cy="136" r="16"/><circle cx="240" cy="136" r="16"/><circle cx="304" cy="136" r="16"/><circle cx="368" cy="136" r="16"/><circle cx="432" cy="136" r="16"/><circle cx="496" cy="136" r="16"/><circle cx="560" cy="136" r="16"/><circle cx="624" cy="136" r="16"/><circle cx="688" cy="136" r="16"/><circle cx="752" cy="136" r="16"/><circle cx="816" cy="136" r="16"/><circle cx="880" cy="136" r="16"/>
+        <circle cx="176" cy="888" r="16"/><circle cx="240" cy="888" r="16"/><circle cx="304" cy="888" r="16"/><circle cx="368" cy="888" r="16"/><circle cx="432" cy="888" r="16"/><circle cx="496" cy="888" r="16"/><circle cx="560" cy="888" r="16"/><circle cx="624" cy="888" r="16"/><circle cx="688" cy="888" r="16"/><circle cx="752" cy="888" r="16"/><circle cx="816" cy="888" r="16"/><circle cx="880" cy="888" r="16"/>
+        <circle cx="136" cy="176" r="16"/><circle cx="136" cy="240" r="16"/><circle cx="136" cy="304" r="16"/><circle cx="136" cy="368" r="16"/><circle cx="136" cy="432" r="16"/><circle cx="136" cy="496" r="16"/><circle cx="136" cy="560" r="16"/><circle cx="136" cy="624" r="16"/><circle cx="136" cy="688" r="16"/><circle cx="136" cy="752" r="16"/><circle cx="136" cy="816" r="16"/><circle cx="136" cy="880" r="16"/>
+        <circle cx="888" cy="176" r="16"/><circle cx="888" cy="240" r="16"/><circle cx="888" cy="304" r="16"/><circle cx="888" cy="368" r="16"/><circle cx="888" cy="432" r="16"/><circle cx="888" cy="496" r="16"/><circle cx="888" cy="560" r="16"/><circle cx="888" cy="624" r="16"/><circle cx="888" cy="688" r="16"/><circle cx="888" cy="752" r="16"/><circle cx="888" cy="816" r="16"/><circle cx="888" cy="880" r="16"/>
+      </g>
+    </mask>
+    <filter id="stampShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#091316" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="innerBox">
+      <rect x="200" y="200" width="624" height="624"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#1C313A"/>
+
+  <!-- Perforated Stamp Body -->
+  <g filter="url(#stampShadow)">
+    <g mask="url(#stampPerf)">
+      <rect x="136" y="136" width="752" height="752" fill="#FBF5E6"/>
+      <!-- Subtle airmail diagonal corner ticks -->
+      <rect x="176" y="176" width="672" height="672" fill="none" stroke="#1B2A4A" stroke-width="6"/>
+      <rect x="192" y="192" width="640" height="640" fill="none" stroke="#D64933" stroke-width="3"/>
+
+      <!-- Inside stamp artwork -->
+      <g clip-path="url(#innerBox)">
+        <!-- Rising coral sun / beacon circle -->
+        <circle cx="512" cy="445" r="145" fill="#D64933"/>
+        <!-- Woodcut horizontal sky lines -->
+        <g stroke="#FBF5E6" stroke-width="6">
+          <line x1="350" y1="360" x2="674" y2="360"/>
+          <line x1="350" y1="392" x2="674" y2="392"/>
+          <line x1="350" y1="424" x2="674" y2="424"/>
+        </g>
+
+        <!-- Stylized Origami Paper Plane / Envelope soaring up-right -->
+        <polygon points="310,432 684,296 474,510" fill="#FBF5E6" stroke="#1B2A4A" stroke-width="10" stroke-linejoin="round"/>
+        <polygon points="474,510 684,296 544,548" fill="#1B2A4A"/>
+        <polygon points="474,510 544,548 456,576" fill="#D64933"/>
+
+        <!-- Lower horizon: bold indigo woodblock computer workstation silhouette -->
+        <rect x="200" y="592" width="624" height="232" fill="#1B2A4A"/>
+        <!-- Crisp terminal window cutout -->
+        <rect x="332" y="616" width="360" height="128" rx="8" fill="#FBF5E6"/>
+        <polyline points="376,652 418,680 376,708" fill="none" stroke="#D64933" stroke-width="12" stroke-linecap="square" stroke-linejoin="miter"/>
+        <line x1="436" y1="708" x2="500" y2="708" stroke="#1B2A4A" stroke-width="12" stroke-linecap="square"/>
+        <!-- Keyboard stand base -->
+        <polygon points="452,744 572,744 612,782 412,782" fill="#D64933"/>
+      </g>
+
+      <!-- Stamp Corner Metadata -->
+      <text x="218" y="246" font-family="Georgia, Times New Roman, serif" font-weight="700" font-size="34" letter-spacing="2" fill="#1B2A4A">PAR AVION</text>
+      <text x="804" y="246" text-anchor="end" font-family="Georgia, Times New Roman, serif" font-weight="700" font-size="34" fill="#D64933">E2C</text>
+      <text x="512" y="818" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-weight="700" font-size="22" letter-spacing="7" fill="#FBF5E6">EMAIL TO COMPUTER</text>
+
+      <!-- Circular postmark cancellation stamp overlay -->
+      <g opacity="0.28" stroke="#1B2A4A" fill="none">
+        <circle cx="728" cy="340" r="88" stroke-width="4"/>
+        <circle cx="728" cy="340" r="66" stroke-width="2" stroke-dasharray="8 6"/>
+        <path d="M580 304 Q 620 286, 660 304 T 740 304" stroke-width="3"/>
+        <path d="M580 330 Q 620 312, 660 330 T 740 330" stroke-width="3"/>
+      </g>
+    </g>
+  </g>
+</svg>

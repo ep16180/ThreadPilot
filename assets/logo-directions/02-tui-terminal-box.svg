@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="crtGlow" cx="50%" cy="46%" r="55%">
+      <stop offset="0%" stop-color="#172A24"/>
+      <stop offset="60%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#07090D"/>
+    </radialGradient>
+    <filter id="neonGreen" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <pattern id="scanlines" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="4" fill="#FFFFFF" fill-opacity="0.025"/>
+    </pattern>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#crtGlow)"/>
+  <rect width="1024" height="1024" fill="url(#scanlines)"/>
+  <!-- Outer double-line TUI window frame -->
+  <rect x="112" y="112" width="800" height="800" rx="18" fill="none" stroke="#30363D" stroke-width="4"/>
+  <rect x="128" y="128" width="768" height="768" rx="12" fill="none" stroke="#3FB950" stroke-width="5"/>
+  <rect x="142" y="142" width="740" height="740" rx="8" fill="none" stroke="#3FB950" stroke-width="2" stroke-opacity="0.55"/>
+  <!-- TUI top header rule -->
+  <line x1="128" y1="212" x2="896" y2="212" stroke="#3FB950" stroke-width="4"/>
+  <circle cx="176" cy="176" r="10" fill="#F85149"/>
+  <circle cx="212" cy="176" r="10" fill="#D29922"/>
+  <circle cx="248" cy="176" r="10" fill="#3FB950"/>
+  <text x="512" y="185" text-anchor="middle" font-family="Menlo, Monaco, Consolas, monospace" font-weight="700" font-size="24" letter-spacing="3" fill="#8B949E">INBOX://DAEMON</text>
+  <text x="860" y="185" text-anchor="end" font-family="Menlo, Monaco, Consolas, monospace" font-weight="700" font-size="22" fill="#3FB950">[ONLINE]</text>
+
+  <!-- Center TUI Double-Line Envelope + Prompt -->
+  <g filter="url(#neonGreen)">
+    <!-- Outer envelope box -->
+    <rect x="242" y="290" width="540" height="330" rx="8" fill="#0B1914" stroke="#58A6FF" stroke-width="10"/>
+    <rect x="258" y="306" width="508" height="298" rx="4" fill="none" stroke="#58A6FF" stroke-width="3" stroke-opacity="0.6"/>
+    <!-- Geometric V-flap forming terminal angle -->
+    <polyline points="248,298 512,486 776,298" fill="none" stroke="#3FB950" stroke-width="12" stroke-linecap="square" stroke-linejoin="miter"/>
+    <!-- Lower inner folds -->
+    <line x1="258" y1="600" x2="416" y2="466" stroke="#58A6FF" stroke-width="5" stroke-opacity="0.55"/>
+    <line x1="766" y1="600" x2="608" y2="466" stroke="#58A6FF" stroke-width="5" stroke-opacity="0.55"/>
+  </g>
+
+  <!-- Command line prompt below envelope -->
+  <g transform="translate(242, 690)">
+    <polyline points="16,12 64,46 16,80" fill="none" stroke="#3FB950" stroke-width="14" stroke-linecap="square" stroke-linejoin="miter"/>
+    <text x="96" y="64" font-family="Menlo, Monaco, Consolas, monospace" font-weight="700" font-size="52" fill="#E6EDF3">e2c --poll</text>
+    <rect x="444" y="14" width="32" height="62" fill="#3FB950" filter="url(#neonGreen)"/>
+  </g>
+  <!-- Bottom status bar -->
+  <line x1="128" y1="824" x2="896" y2="824" stroke="#30363D" stroke-width="3"/>
+  <text x="172" y="862" font-family="Menlo, Monaco, Consolas, monospace" font-size="22" fill="#58A6FF">multipart/alternative</text>
+  <text x="852" y="862" text-anchor="end" font-family="Menlo, Monaco, Consolas, monospace" font-size="22" fill="#3FB950">tok/s 142.0</text>
+</svg>

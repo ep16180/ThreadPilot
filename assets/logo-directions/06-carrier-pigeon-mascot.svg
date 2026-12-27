@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect width="1024" height="1024" fill="#EEF3FF"/>
+  <circle cx="512" cy="512" r="410" fill="#DCE6FF"/>
+
+  <!-- Chunky Mechanical Keycap Perch at bottom -->
+  <g transform="translate(232, 650)">
+    <rect x="0" y="36" width="560" height="148" rx="34" fill="#1E293B"/>
+    <rect x="24" y="0" width="512" height="142" rx="28" fill="#334155" stroke="#0F172A" stroke-width="8"/>
+    <rect x="44" y="14" width="472" height="104" rx="20" fill="#475569"/>
+    <polyline points="212,44 252,68 212,92" fill="none" stroke="#38BDF8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="274" y1="92" x2="328" y2="92" stroke="#38BDF8" stroke-width="12" stroke-linecap="round"/>
+  </g>
+
+  <g stroke="#0F172A" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Tail feathers -->
+    <polygon points="318,524 204,592 260,636 376,580" fill="#1E3A8A"/>
+    <!-- Pigeon body -->
+    <path d="M 336,416 C 336,304 420,236 512,236 C 596,236 638,298 638,378 C 638,488 576,650 434,650 C 350,650 304,584 336,416 Z" fill="#334155"/>
+    <!-- Cute head crest feather -->
+    <path d="M 466,242 C 446,204 414,196 392,208 C 414,220 426,236 434,254 Z" fill="#2563EB"/>
+    <!-- White geometric chest bib -->
+    <path d="M 488,360 C 562,360 618,416 610,502 C 600,584 532,644 452,644 C 424,644 426,510 488,360 Z" fill="#FFFFFF"/>
+    <!-- Wing shield in vibrant slate-blue & coral stripe -->
+    <path d="M 342,424 C 424,412 512,472 504,562 C 496,620 400,628 334,578 C 312,534 316,466 342,424 Z" fill="#2563EB"/>
+    <path d="M 358,480 L 474,518" stroke="#F97316" stroke-width="16"/>
+    <path d="M 350,520 L 456,554" stroke="#93C5FD" stroke-width="12"/>
+    <!-- Feet gripping the keycap -->
+    <line x1="454" y1="646" x2="454" y2="668" stroke="#F97316" stroke-width="12"/>
+    <line x1="518" y1="646" x2="518" y2="668" stroke="#F97316" stroke-width="12"/>
+
+    <!-- Round Intellectual Glasses & Eye -->
+    <line x1="464" y1="316" x2="502" y2="316" stroke="#FACC15" stroke-width="8"/>
+    <circle cx="536" cy="316" r="34" fill="#FFFFFF" stroke="#FACC15" stroke-width="9"/>
+    <circle cx="542" cy="316" r="14" fill="#0F172A" stroke="none"/>
+    <circle cx="548" cy="310" r="5" fill="#FFFFFF" stroke="none"/>
+    <!-- Coral Beak holding a golden envelope -->
+    <polygon points="622,310 706,332 622,358" fill="#F97316"/>
+  </g>
+
+  <!-- Golden Envelope held in beak -->
+  <g transform="translate(668, 286) rotate(12)">
+    <rect x="0" y="0" width="168" height="114" rx="14" fill="#FACC15" stroke="#0F172A" stroke-width="10"/>
+    <polyline points="8,10 84,68 160,10" fill="none" stroke="#0F172A" stroke-width="9" stroke-linejoin="round"/>
+    <circle cx="84" cy="68" r="13" fill="#EF4444" stroke="#0F172A" stroke-width="5"/>
+  </g>
+</svg>

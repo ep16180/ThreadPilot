@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#F5F5F7"/>
+  <text x="256" y="270" font-family="Arial, Helvetica, sans-serif" font-weight="700" text-anchor="middle" font-size="150" fill="#0B2D5C">E2C</text>
+  <rect x="196" y="340" width="120" height="80" rx="14" fill="none" stroke="#0071E3" stroke-width="10"/>
+  <path d="M208 354L256 394L304 354" fill="none" stroke="#0071E3" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

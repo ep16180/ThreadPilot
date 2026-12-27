@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="paperShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#5C4433" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="#F4EDE2"/>
+  <circle cx="512" cy="496" r="365" fill="#EAE0D0"/>
+
+  <g filter="url(#paperShadow)">
+    <!-- Back cream letter sheet -->
+    <polygon points="276,280 748,280 748,512 276,512" fill="#FFFDF9"/>
+    <!-- Slate-teal inner screen -->
+    <polygon points="308,312 716,312 716,512 308,512" fill="#1E4D57"/>
+    <!-- Envelope inner crease lines -->
+    <polyline points="308,312 512,468 716,312" fill="none" stroke="#FFFDF9" stroke-opacity="0.32" stroke-width="6"/>
+    <!-- Mint terminal prompt -->
+    <polyline points="354,374 398,406 354,438" fill="none" stroke="#6EE7B7" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="420" y1="438" x2="486" y2="438" stroke="#6EE7B7" stroke-width="14" stroke-linecap="round"/>
+
+    <!-- Top triangular envelope lid peaking above with crisp left/right paper fold shading -->
+    <polygon points="276,280 512,124 748,280" fill="#C84E2C"/>
+    <polygon points="276,280 512,124 512,280" fill="#E4724E"/>
+    <!-- Crisp white inner letter edge along the flap crease -->
+    <line x1="276" y1="280" x2="748" y2="280" stroke="#FFFDF9" stroke-width="5"/>
+
+    <!-- Lower unfolding Laptop Deck -->
+    <polygon points="276,512 748,512 832,764 192,764" fill="#D95D39"/>
+    <!-- Left-half subtle paper fold shadow -->
+    <polygon points="276,512 512,512 512,764 192,764" fill="#CC5330"/>
+    <!-- Origami keyboard deck -->
+    <polygon points="296,556 728,556 762,664 262,664" fill="#FFFDF9"/>
+    <g stroke="#E5D9C8" stroke-width="5">
+      <line x1="286" y1="592" x2="738" y2="592"/>
+      <line x1="274" y1="628" x2="750" y2="628"/>
+    </g>
+    <!-- Trackpad -->
+    <polygon points="444,686 580,686 594,734 430,734" fill="#9E371B"/>
+  </g>
+</svg>

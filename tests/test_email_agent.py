@@ -3882,6 +3882,9 @@ if _panel_path.exists():
           all('<link rel="icon" href="/favicon.svg" type="image/svg+xml">' in page
               and 'src="/favicon.svg" class="browser-icon"' in page
               for page in (_index_html, _login_html)))
+    check("panel icon matches final project logo",
+          (_admin_dir / "browser.svg").read_bytes()
+          == (_panel_path.parents[1] / "assets" / "project-logo.svg").read_bytes())
 
     check("redact_secret: None stays None",
           admin_panel.redact_secret(None) is None)
