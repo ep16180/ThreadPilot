@@ -333,10 +333,10 @@ def _consume_stream(proc, on_event=None, stop_event=None):
     finally:
         finished.set()
 
-    # The stop event may have been set by the final event in the stream.
-    # Kill only a still-running leader; never signal a reused pid after exit.
-    if (stop_event is not None and stop_event.is_set() and not stopped
-            and proc.poll() is None):
+    # The leader may have exited while detached children still hold the pipe.
+    # kill_group handles leader-gone process groups, so poll() must not skip
+    # cancellation in that case.
+    if stop_event is not None and stop_event.is_set() and not stopped:
         stopped = True
         procutil.kill_group(proc)
 

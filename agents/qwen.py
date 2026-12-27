@@ -179,8 +179,10 @@ def _consume_stream(proc, prompt, on_event=None, stop_event=None):
     finally:
         finished.set()
 
-    if (stop_event is not None and stop_event.is_set() and not stopped
-            and proc.poll() is None):
+    # The leader may have exited while detached children still hold the pipe.
+    # kill_group handles leader-gone process groups, so poll() must not skip
+    # cancellation in that case.
+    if stop_event is not None and stop_event.is_set() and not stopped:
         stopped = True
         procutil.kill_group(proc)
 
@@ -211,9 +213,9 @@ def _usage_payload(event):
     """Normalize common Qwen stream/result usage shapes to a step event.
 
     Qwen versions have used both message.usage and top-level usage objects,
-    with prompt/completion or input/output token names. If only a total is
-    reported, it is assigned to input so the run's total-token budget remains
-    correct; the footer may then show that total as input.
+    with prompt/completion or input/output token names. A reported total is
+    preserved so RunState can reconstruct a missing side and validate the
+    resulting input + output sum.
     """
     if not isinstance(event, dict):
         return None
@@ -247,9 +249,9 @@ def _usage_payload(event):
         tokens["input"] = input_tokens
     if output_tokens is not None:
         tokens["output"] = output_tokens
-    if total_tokens is not None and input_tokens is None and output_tokens is None:
-        tokens["input"] = total_tokens
-        tokens["output"] = 0
+    if total_tokens is not None:
+        # RunState reconstructs a missing side and validates consistency.
+        tokens["total"] = total_tokens
     return {"tokens": tokens, "cost": 0 if cost is None else cost}
 
 

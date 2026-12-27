@@ -353,9 +353,10 @@ restart — the mailbox stays the source of truth.
 thread can set smaller overrides with `/budget`; the effective limit is the
 smaller of the global cap and the thread override. Token limits count input +
 output together, and tool accounting is not capped by the display's tool-log
-limit. Usage is recorded even when progress emails are off. Exceeding a limit
-sets the run's stop event and produces a `budget_exceeded` reply with actual
-usage. Limits are snapshotted when a run starts; `/budget` changes affect
+limit. Usage is recorded even when progress emails are off. If cost or token
+usage is not reported completely, the run ends with an error instead of
+treating missing usage as zero consumption. Exceeding a limit sets the run's
+stop event and produces a `budget_exceeded` reply with actual usage. Limits are snapshotted when a run starts; `/budget` changes affect
 subsequent runs. Use `/budget inf` or `/budget -1` (also `/budget tools=inf` or
 `/budget tools=-1`) to clear the thread's tool-call override. Tool use is then
 unlimited unless a global hard cap is configured; global caps cannot be raised

@@ -5494,6 +5494,57 @@ check("cost and token over limit stop run",
       and _budget_usage_state.stop_requested.is_set(),
       str(_budget_usage_state.budget_reason))
 
+_missing_usage_state = runstate_mod.begin(
+    "t-budget-missing-usage", "s", "ses_missing_usage", "fake",
+    limits={"cost": 1, "tokens": 100})
+check("missing usage is identified per resource",
+      budgets_mod.missing_usage(_missing_usage_state) == ["cost", "tokens"])
+runstate_mod.record(_missing_usage_state, "step", {
+    "tokens": {"input": 1, "output": 1}})
+check("token-only usage still reports missing cost",
+      budgets_mod.missing_usage(_missing_usage_state) == ["cost"])
+_tool_only_missing_state = runstate_mod.begin(
+    "t-budget-tool-only-missing", "s", "ses_tool_only_missing", "fake",
+    limits={"tools": 1})
+check("tool-only budgets do not require token usage",
+      budgets_mod.missing_usage(_tool_only_missing_state) == [])
+
+_partial_total_state = runstate_mod.begin(
+    "t-budget-partial-total", "s", "ses_partial_total", "fake",
+    limits={"tokens": 200})
+_partial_payload = qwen._usage_payload({
+    "type": "result", "usage": {"input_tokens": 100, "total_tokens": 150}})
+runstate_mod.record(_partial_total_state, "step", _partial_payload)
+check("partial usage reconstructs missing output from total",
+      _partial_total_state.tokens_in == 100
+      and _partial_total_state.tokens_out == 50
+      and not _partial_total_state.usage_invalid
+      and _partial_total_state.budget_reason is None,
+      str(_partial_payload))
+_output_only_state = runstate_mod.begin(
+    "t-budget-output-only-total", "s", "ses_output_only_total", "fake",
+    limits={"tokens": 200})
+_output_only_payload = qwen._usage_payload({
+    "type": "result", "usage": {"output_tokens": 50, "total_tokens": 150}})
+runstate_mod.record(_output_only_state, "step", _output_only_payload)
+check("partial usage reconstructs missing input from total",
+      _output_only_state.tokens_in == 100
+      and _output_only_state.tokens_out == 50
+      and not _output_only_state.usage_invalid,
+      str(_output_only_payload))
+_inconsistent_total_state = runstate_mod.begin(
+    "t-budget-inconsistent-total", "s", "ses_inconsistent_total", "fake",
+    limits={"tokens": 120})
+_inconsistent_payload = qwen._usage_payload({
+    "type": "result",
+    "usage": {"input_tokens": 100, "output_tokens": 10, "total_tokens": 150}})
+runstate_mod.record(_inconsistent_total_state, "step", _inconsistent_payload)
+check("inconsistent token totals fail closed",
+      _inconsistent_total_state.usage_invalid
+      and "invalid resource usage" in (_inconsistent_total_state.budget_reason or "")
+      and _inconsistent_total_state.stop_requested.is_set(),
+      str(_inconsistent_payload))
+
 _invalid_budget_state = runstate_mod.begin(
     "t-budget-invalid", "s", "ses_budget_invalid", "fake", limits={"tokens": 100})
 runstate_mod.record(_invalid_budget_state, "step", {
@@ -5502,6 +5553,17 @@ check("malformed backend usage fails closed",
       "invalid resource usage" in (_invalid_budget_state.budget_reason or "")
       and _invalid_budget_state.stop_requested.is_set(),
       str(_invalid_budget_state.budget_reason))
+
+_null_usage_state = runstate_mod.begin(
+    "t-budget-null-usage", "s", "ses_null_usage", "fake",
+    limits={"cost": 1, "tokens": 100})
+runstate_mod.record(_null_usage_state, "step", {
+    "tokens": {"input": None, "output": None}, "cost": None})
+check("null usage fields do not count as zero usage",
+      _null_usage_state.usage_invalid
+      and "invalid resource usage" in (_null_usage_state.budget_reason or "")
+      and _null_usage_state.stop_requested.is_set(),
+      str(_null_usage_state.budget_reason))
 
 _accounting_error_state = runstate_mod.begin(
     "t-budget-accounting-error", "s", "ses_budget_error", "fake", limits={"tools": 10})
@@ -5662,6 +5724,28 @@ try:
               "COMPLETE ANSWER" in _budget_sends[-1]
               and "resource budget exceeded" in _budget_sends[-1]
               and runstate_mod.get(_complete_thread).status == "budget_exceeded")
+
+        class _NoUsageBackend(_BudgetBackend):
+            @classmethod
+            def run_agent(cls, prompt, session_id, resume, attachments=(), on_event=None,
+                          title=None, stop_event=None, session_out=None):
+                return "NO USAGE REPORTED"
+
+        _no_usage_thread = "t-budget-no-usage"
+        _thread_sessions[_no_usage_thread] = core_sessions.new_entry(
+            "ses_budget_no_usage", "no usage")
+        _svc_no_usage = FakeSvcCmd()
+        _svc_no_usage.u.msgs.raws["budget-no-usage"] = cmd_msg_raw("no usage")
+        _svc_no_usage.u.msgs.threads["budget-no-usage"] = _no_usage_thread
+        dispatch.handle_message(_svc_no_usage, {"id": "budget-no-usage"}, LABELS,
+                                _thread_sessions, _NoUsageBackend)
+        _no_usage_state = runstate_mod.get(_no_usage_thread)
+        check("missing usage fails closed instead of allowing the run",
+              _no_usage_state.status == "error"
+              and "usage was not reported" in _budget_sends[-1]
+              and "budget enforcement failed closed" in " ".join(
+                  _budget_sends[-1].split()),
+              str(_no_usage_state.status))
 finally:
     core_gmail.send_reply = _orig_budget_send
     dispatch.PROGRESS_UPDATES = _orig_budget_progress
@@ -5732,6 +5816,39 @@ print(json.dumps({'type': 'result', 'result': 'done',
           _usage_text == "done" and len(_usage_steps) == 1
           and _usage_steps[0]["tokens"] == {"input": 10, "output": 5},
           str(_usage_steps))
+
+    # A leader can exit while a detached child still holds stdout open. The
+    # stop must kill that surviving process group, not skip cancellation based
+    # on the leader's exit status.
+    for _backend_name in ("opencode", "qwen"):
+        _detached_marker = Path(_td_budget_proc) / f"detached-{_backend_name}.marker"
+        _detached_parent = Path(_td_budget_proc) / f"detached-{_backend_name}.py"
+        _detached_parent.write_text("""import json, subprocess, sys
+subprocess.Popen([sys.executable, "-c", "import time, pathlib; time.sleep(1.0); pathlib.Path('__MARKER__').write_text('done')"])
+if sys.argv[1] == "qwen":
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "first"}]}}), flush=True)
+else:
+    print(json.dumps({"type": "text", "part": {"text": "first"}}), flush=True)
+""".replace("__MARKER__", str(_detached_marker)))
+        _detached_proc = subprocess.Popen(
+            [sys.executable, str(_detached_parent), _backend_name],
+            stdin=subprocess.PIPE if _backend_name == "qwen" else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True)
+        _detached_stop = _budget_threading.Event()
+        _detached_timer = _budget_threading.Timer(0.2, _detached_stop.set)
+        _detached_timer.start()
+        if _backend_name == "opencode":
+            _detached_result = opencode._consume_stream(
+                _detached_proc, stop_event=_detached_stop)
+        else:
+            _detached_result = qwen._consume_stream(
+                _detached_proc, "prompt", stop_event=_detached_stop)
+        _detached_timer.join()
+        time.sleep(1.2)
+        check(f"{_backend_name} detached child is killed on stop",
+              _detached_result == "" and not _detached_marker.exists(),
+              repr(_detached_result))
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

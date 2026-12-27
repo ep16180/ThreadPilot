@@ -678,6 +678,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             reporter.close()   # final digest flush before the summary reply
             reporter.stop()
 
+    missing_usage = budgets.missing_usage(state)
     if state.budget_reason:
         # Budget cancellation wins over a backend error/empty result caused by
         # the kill itself. If the backend returned a complete answer normally,
@@ -692,6 +693,13 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
         else:
             summary = budget_notice
         status = "budget_exceeded"
+    elif status == "done" and missing_usage and not state.stop_requested.is_set():
+        # A hard cost/token cap cannot be enforced without complete usage
+        # reporting. Do not silently treat missing usage as zero consumption.
+        status = "error"
+        summary = ("[agent error] resource usage was not reported for "
+                   + ", ".join(missing_usage)
+                   + "; budget enforcement failed closed")
     elif state.stop_requested.is_set() and status == "done" and not summary:
         summary = "[agent stopped by user request]"
         status = "stopped"

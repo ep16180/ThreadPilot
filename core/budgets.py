@@ -138,6 +138,14 @@ def usage(state):
         "cost": 0.0, "tokens": 0, "tools": 0, "input": 0, "output": 0}
 
 
+def missing_usage(state):
+    """Return enabled resources whose usage was not completely reported."""
+    limits = getattr(state, "limits", None) or {}
+    reported = getattr(state, "usage_reported", None) or {}
+    return [name for name in ("cost", "tokens")
+            if name in limits and not reported.get(name, False)]
+
+
 def exceeded(state):
     """Return a human-readable reason when a limit is strictly exceeded."""
     limits = getattr(state, "limits", None) or {}

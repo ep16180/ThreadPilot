@@ -33,6 +33,7 @@ class RunState:
         self.limits = budgets.normalize_limits(limits)
         self.budget_reason = None
         self.usage_invalid = False
+        self.usage_reported = {"cost": False, "tokens": False}
         # per-step tok/s samples: "read" = input-token processing speed,
         # "write" = output-token generation speed (opencode step_finish events)
         self.rates_in = []
@@ -131,11 +132,47 @@ def record(state, kind, payload):
             elif kind == "step":
                 state.steps += 1
                 tokens = payload.get("tokens") or {}
-                for key in ("input", "output"):
+                for key in ("input", "output", "total"):
                     if key in tokens and not _valid_usage_int(tokens[key]):
                         state.usage_invalid = True
                 if "cost" in payload and not _valid_usage_float(payload["cost"]):
                     state.usage_invalid = True
+                # A reported total lets us reconstruct a missing side. Keep the
+                # total in the payload so inconsistent values fail closed below.
+                if (tokens.get("total") is not None
+                        and _valid_usage_int(tokens["total"])):
+                    total = _as_int(tokens["total"])
+                    has_input = tokens.get("input") is not None
+                    has_output = tokens.get("output") is not None
+                    if has_input and not has_output:
+                        tokens["output"] = total - _as_int(tokens["input"])
+                    elif has_output and not has_input:
+                        tokens["input"] = total - _as_int(tokens["output"])
+                    elif not has_input and not has_output:
+                        tokens["input"] = total
+                        tokens["output"] = 0
+                # Inferred values can be negative; validate them as well.
+                for key in ("input", "output", "total"):
+                    if key in tokens and not _valid_usage_int(tokens[key]):
+                        state.usage_invalid = True
+                cost_reported = payload.get("cost") is not None
+                tokens_complete = (
+                    ("total" in tokens and tokens["total"] is not None)
+                    or ("input" in tokens and tokens["input"] is not None
+                        and "output" in tokens and tokens["output"] is not None))
+                if cost_reported:
+                    state.usage_reported["cost"] = True
+                if tokens_complete:
+                    state.usage_reported["tokens"] = True
+                if "cost" in state.limits and not cost_reported:
+                    state.usage_invalid = True
+                if "tokens" in state.limits and not tokens_complete:
+                    state.usage_invalid = True
+                if (tokens.get("total") is not None
+                        and _valid_usage_int(tokens["total"])):
+                    if (_as_int(tokens.get("input")) +
+                            _as_int(tokens.get("output")) != _as_int(tokens["total"])):
+                        state.usage_invalid = True
                 step_in = _as_int(tokens.get("input"))
                 step_out = _as_int(tokens.get("output"))
                 state.tokens_in += step_in

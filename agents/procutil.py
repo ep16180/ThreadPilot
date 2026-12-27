@@ -20,21 +20,33 @@ def kill_group(proc):
     start_new_session must not take the daemon (or test runner) down with
     the child. If the group leader has already exited, its pid still IS the
     process-group id (start_new_session), so children can still be killed.
+    A group-existence check avoids signaling a reused group after the leader
+    has been reaped; the single-process fallback is only used for a live child.
     """
+    if proc.returncode is None:
+        proc.poll()
     try:
         pgid = os.getpgid(proc.pid)
     except (ProcessLookupError, PermissionError, OSError):
         pgid = proc.pid  # leader gone; with start_new_session pgid == pid
     if pgid != os.getpgrp():
         try:
+            os.killpg(pgid, 0)  # does the group still exist?
+        except ProcessLookupError:
+            if proc.returncode is not None:
+                return  # no group remains; do not signal a reused leader pid
+        except PermissionError:
+            pass
+        try:
             os.killpg(pgid, signal.SIGKILL)
             return
         except (ProcessLookupError, PermissionError, OSError):
             pass
-    try:
-        proc.kill()
-    except Exception:
-        pass
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def iter_stdout_lines(proc, stop_event=None):
