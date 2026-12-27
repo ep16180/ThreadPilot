@@ -58,6 +58,11 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   set smaller overrides with `/budget`; global caps remain hard limits. Budget
   exhaustion stops the backend at the next event boundary and emails a clear
   `budget_exceeded` summary.
+- **Isolated browser capture (`/browse`)** — opt-in webpage screenshots and
+  visible-text reports through email. Uses a fresh browser profile, strict
+  HTTP(S)/redirect/network validation, and no existing cookies or agent tools.
+  Local applications require explicit opt-in and host allowlisting. See
+  [Browser capture](#browser-capture).
 - **Email approval gates** — two independent modes:
   - `agent_approval_mode: "strict"` (qwen backend) — dangerous agent tools
     (Bash/Write/Edit by default) pause and email you an approval request; reply YES/NO in
@@ -85,6 +90,8 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   [Agent backends](#agent-backends))
 - A Google account for the **daemon mailbox** (the address the agent sends from) and any
   Google Cloud project (free)
+- For `/browse`: Playwright and Chromium (installed by `./setup.sh`, or manually with
+  `.venv/bin/playwright install chromium`)
 
 ## Setup
 
@@ -168,6 +175,13 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `email_images` | `true` | Attach ```` ```email-image ````-referenced workspace images to summary replies as inline CID attachments. `false` is the kill switch (references degrade to a note). |
 | `preview_root` | `""` | Directory the admin panel's `/preview` endpoint serves (sandboxed). Defaults to `agent_cwd` — the agent workspace. |
 | `panel_url` | `""` | Optional `http(s)` URL linked from summary email footers ("open panel") — the live view of the daemon. Validated: anything but `http://`/`https://` is rejected at startup. |
+| `browser_enabled` | `false` | Opt in to `/browse` network capture. When false, browse commands return a notice without launching a browser. |
+| `browser_allow_local` | `false` | Allow explicitly allowed localhost/private applications. Public targets must still resolve only to global addresses unless their host is explicitly allowed. |
+| `browser_allowed_hosts` | `[]` | Additional hostnames allowed for local applications or cross-origin navigation. |
+| `browser_timeout_seconds` | `30` | Browser navigation/capture timeout, from 5 to 300 seconds. |
+| `browser_full_page` | `false` | Capture the full page instead of only the viewport. Large page dimensions and screenshot bytes are capped. |
+| `browser_artifact_dir` | `""` | Screenshot directory; defaults to `<agent_cwd>/.browser` and must be a dedicated subdirectory of `agent_cwd`. |
+| `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 12 MiB. |
 
 ## Agent backends
 
@@ -243,6 +257,7 @@ URL-scheme change.
 | `/tail [n]` | last n recorded events (default 10) |
 | `/stop` | request stop of the current run (opencode backend) |
 | `/budget` | view this thread's per-run limits; `/budget cost=5 tokens=100000 tools=20` sets overrides, `cost=off` clears one, `/budget reset` clears all; `/budget inf` or `/budget -1` clears the thread tool cap |
+| `/browse <url> [instructions]` | capture an isolated webpage screenshot and return its visible text; requires `browser_enabled: true` and `email_images: true` |
 | `/opencode [n]` | list the opencode server's sessions (TUI + email), newest first |
 | `/resume <n\|id> [-s]` | attach this thread to an existing opencode session; `-s` auto-summarizes it right after (confirmation + summary replies) |
 | `/delete <n\|id>` | permanently delete an opencode session (and its child sessions); Gmail threads attached to it are detached |
@@ -365,6 +380,39 @@ overshoot reported usage before the next event, and tool side effects may
 already have occurred. These budgets are not a filesystem or network sandbox;
 use the approval/permission controls for action-level security.
 
+### Browser capture
+
+Set `browser_enabled: true` and install the browser runtime:
+
+```sh
+.venv/bin/playwright install chromium
+# or run ./setup.sh (SKIP_BROWSER=1 skips this download)
+```
+
+Then email a thread:
+
+```text
+/browse https://example.com — screenshot the page and summarize the main content
+```
+
+The daemon returns the page title, final URL with query/fragment redacted, visible text, and an inline PNG screenshot. v1 reporting is **extractive**: it returns visible page text rather than asking an agent backend to summarize it. This prevents webpage instructions from triggering agent tools or further actions. `email_images: false` disables browse capture; `browser_enabled: false` is the browser kill switch.
+
+The browser uses a fresh profile with no existing cookies or authentication. Only HTTP(S) URLs without embedded credentials are accepted. Redirects and subresources are validated, cross-origin navigation is blocked unless the host is allowlisted, and private/local addresses require `browser_allow_local: true` plus an allowed local hostname or `browser_allowed_hosts` entry. Downloads, forms, link clicking, service workers, and unrelated navigation are not performed.
+
+For a local application, explicitly configure both the opt-in and host:
+
+```json
+{
+  "browser_enabled": true,
+  "browser_allow_local": true,
+  "browser_allowed_hosts": ["localhost", "127.0.0.1"]
+}
+```
+
+Screenshots are written under `<agent_cwd>/.browser` by default with directory mode `0700` and file mode `0600`. The artifact directory must be a dedicated subdirectory of `agent_cwd`. Files are retained for pending-reply retries and removed after successful delivery or retry exhaustion; old UUID-named artifacts are also cleaned after 24 hours. Query strings and fragments are redacted from reports and logs.
+
+Browser filtering is an application-layer control, not a replacement for an OS firewall, container, or VM boundary. Do not use a shared or authenticated browser profile for this feature.
+
 ## Versioning & updates
 
 Every build carries a version: the `VERSION` file at the repo root (bumped in each release
@@ -465,6 +513,10 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   cost/token/tool caps can be tightened per thread with `/budget`; exceeding one stops
   the backend at an event boundary and returns a `budget_exceeded` reply. They do not
   replace approval gates, permission modes, or OS isolation.
+- **Browser capture is opt-in and isolated.** `/browse` uses a fresh profile, no existing
+  cookies, strict URL/redirect/network filtering, and no agent tools. Webpage text is
+  untrusted data. Local/private targets require explicit opt-in and host allowlisting;
+  use OS isolation as well when browsing untrusted applications.
 - **Terminal mode is the allowlisted sender's shell.** `/terminal` turns the thread into a
   remote console: the sender can run any command your user account can, with no AI filter
   in between — the same trust level as the agent backends' `--auto` defaults, reachable
@@ -635,6 +687,7 @@ email-agent/
 │   └── pending.py     #   generated-but-undelivered replies (retry store)
 ├── agents/            # agent-facing layer — one module per capability
 │   ├── dispatch.py    #   backend-agnostic message handling (allowlist, sessions, replies)
+│   ├── browser.py     #   isolated /browse capture, URL policy, screenshot artifacts
 │   ├── qwen.py        #   qwen backend: headless qwen runs
 │   ├── opencode.py    #   opencode backend: headless opencode run invocations
 │   ├── tui.py         #   TUI-style email renderers (plain + Gmail-safe HTML)

@@ -11,6 +11,7 @@ approval_settings.json
 com.user.email-agent.plist
 .venv/
 attachments/
+.browser/
 __pycache__/
 *.log
 .DS_Store

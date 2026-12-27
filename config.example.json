@@ -42,5 +42,12 @@
   "command_token": null,
   "email_images": true,
   "preview_root": "",
-  "panel_url": ""
+  "panel_url": "",
+  "browser_enabled": false,
+  "browser_allow_local": false,
+  "browser_allowed_hosts": [],
+  "browser_timeout_seconds": 30,
+  "browser_full_page": false,
+  "browser_artifact_dir": "",
+  "browser_max_screenshot_bytes": 3145728
 }

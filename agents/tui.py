@@ -452,6 +452,7 @@ def render_help(unknown=None):
         "/stop             request stop (between runs; immediate during approvals)",
         "/budget           view/set this thread's per-run cost/token/tool limits",
         "/budget inf|-1    unlimited tool use (global caps still apply)",
+        "/browse <url>     screenshot a page and report its visible text",
         "/opencode [n]     list opencode server sessions (TUI + email), newest first",
         "/resume <n|id> [-s]  attach to an existing session (-s: auto-summarize)",
         "/delete <n|id>    delete an opencode session (and its child sessions)",

@@ -5850,5 +5850,212 @@ else:
               _detached_result == "" and not _detached_marker.exists(),
               repr(_detached_result))
 
+# ---------- browse command ----------
+print("[browse command]")
+from agents import browser as browser_mod
+
+_orig_browse_getaddrinfo = browser_mod.socket.getaddrinfo
+
+def _fake_browse_getaddrinfo(host, port, type=None):
+    if host in ("localhost", "127.0.0.1"):
+        address = "127.0.0.1"
+    elif host == "private.example":
+        address = "10.0.0.1"
+    elif host in ("public.example", "other.example", "allowed.example", "cdn.example"):
+        address = "93.184.216.34"
+    else:
+        raise browser_mod.socket.gaierror("unknown test host")
+    return [(browser_mod.socket.AF_INET, browser_mod.socket.SOCK_STREAM, 6, "",
+             (address, port))]
+
+browser_mod.socket.getaddrinfo = _fake_browse_getaddrinfo
+_browse_originals = {
+    "AGENT_CWD": dispatch.AGENT_CWD,
+    "BROWSER_ARTIFACT_DIR": dispatch.BROWSER_ARTIFACT_DIR,
+    "BROWSER_WORKSPACE_ROOT": dispatch.BROWSER_WORKSPACE_ROOT,
+    "BROWSER_ENABLED": dispatch.BROWSER_ENABLED,
+    "BROWSER_ALLOW_LOCAL": dispatch.BROWSER_ALLOW_LOCAL,
+    "BROWSER_ALLOWED_HOSTS": dispatch.BROWSER_ALLOWED_HOSTS,
+    "BROWSER_TIMEOUT": dispatch.BROWSER_TIMEOUT,
+    "BROWSER_FULL_PAGE": dispatch.BROWSER_FULL_PAGE,
+    "BROWSER_MAX_SCREENSHOT_BYTES": dispatch.BROWSER_MAX_SCREENSHOT_BYTES,
+    "EMAIL_IMAGES": dispatch.EMAIL_IMAGES,
+    "COMMAND_TOKEN": dispatch.COMMAND_TOKEN,
+}
+_orig_browse_capture = browser_mod.capture
+_orig_browse_send = core_gmail.send_reply
+_orig_browse_pending = core_pending.PENDING_FILE
+_orig_browse_sessions = core_sessions.SESSIONS_FILE
+try:
+    _public_validator = browser_mod.URLValidator()
+    _public_result = _public_validator.validate("https://public.example/start")
+    check("browse accepts a public HTTP URL", _public_result["host"] == "public.example")
+    check("browse validates secure WebSocket origins",
+          _public_validator.validate(
+              "wss://public.example/socket", websocket=True,
+              navigation_origin=_public_result["origin"])["host"] == "public.example")
+    try:
+        _public_validator.validate("ws://public.example/socket", websocket=True,
+                                   navigation_origin=_public_result["origin"])
+        check("browse blocks cross-origin insecure WebSocket", False)
+    except browser_mod.BrowserError:
+        check("browse blocks cross-origin insecure WebSocket", True)
+
+    class _FakeWebSocket:
+        def __init__(self, url):
+            self.url = url
+            self.connected = False
+            self.closed = False
+        def connect_to_server(self):
+            self.connected = True
+        def close(self):
+            self.closed = True
+
+    _allowed_ws = _FakeWebSocket("wss://public.example/socket")
+    browser_mod._handle_websocket(_public_validator, _public_result["origin"], _allowed_ws)
+    check("browse allows validated WebSocket connections",
+          _allowed_ws.connected and not _allowed_ws.closed)
+    _blocked_ws = _FakeWebSocket("ws://public.example/socket")
+    browser_mod._handle_websocket(_public_validator, _public_result["origin"], _blocked_ws)
+    check("browse closes disallowed WebSocket connections",
+          _blocked_ws.closed and not _blocked_ws.connected)
+    for _bad_url in ("file:///etc/passwd", "javascript:alert(1)",
+                     "https://user:pass@public.example/",
+                     "https://public.example/a b", "https://private.example/",
+                     "http://public.example:0/"):
+        try:
+            _public_validator.validate(_bad_url)
+            check(f"browse rejects {_bad_url}", False)
+        except browser_mod.BrowserError:
+            check(f"browse rejects {_bad_url}", True)
+    _local_validator = browser_mod.URLValidator(allow_local=True)
+    check("browse allows explicitly enabled localhost",
+          _local_validator.validate("http://localhost:3000")["port"] == 3000)
+    try:
+        _local_validator.validate("http://private.example/")
+        check("browse blocks unapproved private hosts with local enabled", False)
+    except browser_mod.BrowserError:
+        check("browse blocks unapproved private hosts with local enabled", True)
+    _cross_validator = browser_mod.URLValidator()
+    _cross_initial = _cross_validator.validate("https://public.example/start")
+    try:
+        _cross_validator.validate("https://other.example/",
+                                  navigation_origin=_cross_initial["origin"])
+        check("browse blocks cross-origin navigation", False)
+    except browser_mod.BrowserError:
+        check("browse blocks cross-origin navigation", True)
+    _allowed_validator = browser_mod.URLValidator(
+        allow_local=True, allowed_hosts=["allowed.example", "private.example"])
+    check("browse allows explicitly allowed local/cross-origin hosts",
+          _allowed_validator.validate(
+              "https://allowed.example/",
+              navigation_origin=_cross_initial["origin"])["host"] == "allowed.example"
+          and _allowed_validator.validate("http://private.example/")["host"]
+          == "private.example")
+
+    check("browse URL reports redact query and fragment",
+          browser_mod.redact_url(
+              "https://public.example/path?token=not-real#section")
+          == "https://public.example/path")
+    with tempfile.TemporaryDirectory() as _td_browse_cleanup:
+        _cleanup_root = Path(_td_browse_cleanup)
+        _uuid_png = _cleanup_root / ("a" * 32 + ".png")
+        _uuid_png.write_bytes(b"png")
+        _other_png = _cleanup_root / "notes.png"
+        _other_png.write_bytes(b"notes")
+        _old = time.time() - 100000
+        os.utime(_uuid_png, ( _old, _old))
+        browser_mod.cleanup_old_artifacts(_cleanup_root)
+        check("browse cleanup removes only UUID artifacts",
+              not _uuid_png.exists() and _other_png.exists())
+        browser_mod.cleanup_artifacts([str(_other_png)], _cleanup_root)
+        check("browse explicit cleanup preserves non-UUID files", _other_png.exists())
+
+    with tempfile.TemporaryDirectory() as _td_browse:
+        _workspace = Path(_td_browse) / "workspace"
+        _artifact = _workspace / ".browser"
+        _artifact.mkdir(parents=True)
+        dispatch.AGENT_CWD = str(_workspace)
+        dispatch.BROWSER_ARTIFACT_DIR = str(_artifact)
+        dispatch.BROWSER_WORKSPACE_ROOT = str(_workspace)
+        dispatch.BROWSER_ENABLED = True
+        dispatch.BROWSER_ALLOW_LOCAL = False
+        dispatch.BROWSER_ALLOWED_HOSTS = ()
+        dispatch.BROWSER_TIMEOUT = 30
+        dispatch.BROWSER_FULL_PAGE = False
+        dispatch.BROWSER_MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
+        dispatch.EMAIL_IMAGES = True
+        dispatch.COMMAND_TOKEN = ""
+        core_pending.PENDING_FILE = Path(_td_browse) / "pending.json"
+        core_sessions.SESSIONS_FILE = Path(_td_browse) / "sessions.json"
+        _browse_calls = []
+        _browse_sends = []
+        _browse_send_should_fail = [True]
+
+        def _fake_browse_capture(url, **kwargs):
+            browser_mod.URLValidator(
+                allow_local=kwargs["allow_local"],
+                allowed_hosts=kwargs["allowed_hosts"]).validate(url)
+            _browse_calls.append((url, kwargs))
+            path = Path(kwargs["artifact_dir"]) / f"{len(_browse_calls):032x}.png"
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            os.chmod(path, 0o600)
+            return {"url": "https://public.example/final", "title": "Example title",
+                    "text": "Visible page text", "screenshot": str(path)}
+
+        def _fake_browse_send(svc, to, subject, body, thread_id, irt, refs, **kw):
+            if _browse_send_should_fail[0]:
+                raise RuntimeError("transient browse send failure")
+            _browse_sends.append((body, kw))
+            return {"id": "browse-sent"}
+
+        browser_mod.capture = _fake_browse_capture
+        core_gmail.send_reply = _fake_browse_send
+        _browse_svc = FakeSvcCmd()
+        _browse_svc.u.msgs.raws["browse-1"] = cmd_msg_raw(
+            "/browse https://public.example/start — summarize this page")
+        _browse_svc.u.msgs.threads["browse-1"] = "t-browse-1"
+        _browse_threads = {}
+        dispatch.handle_message(_browse_svc, {"id": "browse-1"}, LABELS,
+                                _browse_threads, qwen)
+        _first_shot = _artifact / f"{1:032x}.png"
+        check("browse failed send retains screenshot for retry",
+              not _browse_sends and _first_shot.exists()
+              and core_pending.load_pending() != {})
+        _browse_send_should_fail[0] = False
+        dispatch.handle_message(_browse_svc, {"id": "browse-1"}, LABELS,
+                                _browse_threads, qwen)
+        check("browse retry sends report and screenshot",
+              len(_browse_sends) == 1
+              and "browse report" in _browse_sends[0][0]
+              and "Visible page text" in _browse_sends[0][0]
+              and len(_browse_sends[0][1].get("inline_images") or []) == 1
+              and "cid:" in (_browse_sends[0][1].get("html") or ""))
+        check("browse successful retry cleans screenshot and pending entry",
+              not _first_shot.exists() and core_pending.load_pending() == {})
+
+        _browse_svc.u.msgs.raws["browse-2"] = cmd_msg_raw("/browse file:///etc/passwd")
+        _browse_svc.u.msgs.threads["browse-2"] = "t-browse-2"
+        dispatch.handle_message(_browse_svc, {"id": "browse-2"}, LABELS,
+                                _browse_threads, qwen)
+        check("browse invalid URL returns error without capture",
+              len(_browse_calls) == 1 and "browse error" in _browse_sends[-1][0])
+        dispatch.BROWSER_ENABLED = False
+        _browse_svc.u.msgs.raws["browse-3"] = cmd_msg_raw(
+            "/browse https://public.example/")
+        _browse_svc.u.msgs.threads["browse-3"] = "t-browse-3"
+        dispatch.handle_message(_browse_svc, {"id": "browse-3"}, LABELS,
+                                _browse_threads, qwen)
+        check("browse disabled returns notice without capture",
+              len(_browse_calls) == 1 and "disabled" in _browse_sends[-1][0])
+finally:
+    browser_mod.socket.getaddrinfo = _orig_browse_getaddrinfo
+    browser_mod.capture = _orig_browse_capture
+    core_gmail.send_reply = _orig_browse_send
+    core_pending.PENDING_FILE = _orig_browse_pending
+    core_sessions.SESSIONS_FILE = _orig_browse_sessions
+    for _key, _value in _browse_originals.items():
+        setattr(dispatch, _key, _value)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

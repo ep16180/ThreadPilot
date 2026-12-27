@@ -95,6 +95,13 @@ DEFAULTS = {
                                  # serves (default: agent_cwd — the agent workspace)
     "panel_url": "",             # optional URL (http/https) linked from summary
                                  # email footers as the panel's "live view"
+    "browser_enabled": False,     # opt-in /browse network capture
+    "browser_allow_local": False, # allow explicitly allowed local applications
+    "browser_allowed_hosts": [],  # additional hosts allowed for local/cross-origin use
+    "browser_timeout_seconds": 30,
+    "browser_full_page": False,
+    "browser_artifact_dir": "",   # default: <agent_cwd>/.browser
+    "browser_max_screenshot_bytes": 3 * 1024 * 1024,
 }
 
 
@@ -157,6 +164,47 @@ def load_config(path=None):
     if len(panel_url) > 500:
         raise SystemExit("config.json: panel_url is too long (max 500 characters)")
     cfg["panel_url"] = panel_url
+    for key in ("browser_enabled", "browser_allow_local", "browser_full_page"):
+        cfg[key] = _as_bool(cfg[key])
+    try:
+        cfg["browser_timeout_seconds"] = int(cfg["browser_timeout_seconds"])
+    except (TypeError, ValueError, OverflowError):
+        raise SystemExit("config.json: browser_timeout_seconds must be a number")
+    if not 5 <= cfg["browser_timeout_seconds"] <= 300:
+        raise SystemExit("config.json: browser_timeout_seconds must be between 5 and 300")
+    try:
+        cfg["browser_max_screenshot_bytes"] = int(cfg["browser_max_screenshot_bytes"])
+    except (TypeError, ValueError, OverflowError):
+        raise SystemExit("config.json: browser_max_screenshot_bytes must be a number")
+    if not 1024 <= cfg["browser_max_screenshot_bytes"] <= 12 * 1024 * 1024:
+        raise SystemExit("config.json: browser_max_screenshot_bytes must be between 1 KiB and 12 MiB")
+    hosts = cfg.get("browser_allowed_hosts") or []
+    if not isinstance(hosts, list) or len(hosts) > 100:
+        raise SystemExit("config.json: browser_allowed_hosts must be a list of at most 100 hosts")
+    normalized_hosts = []
+    for host in hosts:
+        if not isinstance(host, str) or not host.strip() or len(host) > 253:
+            raise SystemExit("config.json: browser_allowed_hosts contains an invalid host")
+        normalized_hosts.append(host.strip().lower().rstrip("."))
+    cfg["browser_allowed_hosts"] = normalized_hosts
+    try:
+        workspace = Path(str(cfg["agent_cwd"])).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise SystemExit("config.json: agent_cwd could not be resolved")
+    artifact_value = cfg.get("browser_artifact_dir") or ""
+    if not isinstance(artifact_value, str):
+        raise SystemExit("config.json: browser_artifact_dir must be a path string")
+    artifact = Path(artifact_value).expanduser() if artifact_value else workspace / ".browser"
+    if not artifact.is_absolute():
+        artifact = workspace / artifact
+    try:
+        artifact = artifact.resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise SystemExit("config.json: browser_artifact_dir could not be resolved")
+    if artifact == workspace or not artifact.is_relative_to(workspace):
+        raise SystemExit(
+            "config.json: browser_artifact_dir must be a dedicated subdirectory of agent_cwd")
+    cfg["browser_artifact_dir"] = str(artifact)
     return cfg
 
 
@@ -213,3 +261,11 @@ EMAIL_IMAGES = _as_bool(CFG["email_images"])
 PREVIEW_ROOT = str(CFG.get("preview_root") or "").strip()
 # scheme validation happens in load_config() (fail at startup, not at render)
 PANEL_URL = str(CFG.get("panel_url") or "").strip()
+BROWSER_WORKSPACE_ROOT = str(Path(AGENT_CWD).resolve())
+BROWSER_ARTIFACT_DIR = str(Path(CFG["browser_artifact_dir"]).resolve())
+BROWSER_ENABLED = _as_bool(CFG["browser_enabled"])
+BROWSER_ALLOW_LOCAL = _as_bool(CFG["browser_allow_local"])
+BROWSER_ALLOWED_HOSTS = tuple(CFG["browser_allowed_hosts"])
+BROWSER_TIMEOUT = int(CFG["browser_timeout_seconds"])
+BROWSER_FULL_PAGE = _as_bool(CFG["browser_full_page"])
+BROWSER_MAX_SCREENSHOT_BYTES = int(CFG["browser_max_screenshot_bytes"])

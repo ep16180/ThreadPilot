@@ -10,6 +10,11 @@ command -v "$PYTHON" >/dev/null 2>&1 || { echo "error: $PYTHON not found"; exit 
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q -r requirements.txt
 
+if [ "${SKIP_BROWSER:-0}" != "1" ]; then
+  echo "==> Installing Chromium for /browse (set SKIP_BROWSER=1 to skip)"
+  .venv/bin/playwright install chromium
+fi
+
 if [ ! -f config.json ]; then
   cp config.example.json config.json
   echo "==> Created config.json — EDIT allowed_senders before running!"

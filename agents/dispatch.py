@@ -55,12 +55,17 @@ from datetime import datetime, timezone
 from email import message_from_bytes
 from email.utils import parseaddr
 
+from agents import browser as browser_mod
 from agents import commands, md, progress, terminal, tui, ui
 from agents.approvals import ApprovalsManager
 from core import budgets, gmail, parse, pending, runstate, sanitize, sessions, version
 from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          AGENT_ENABLED, APPROVAL_TIMEOUT, APPROVALS_DIR,
-                         ATTACHMENT_DIR, COMMAND_TOKEN, EMAIL_IMAGES,
+                         ATTACHMENT_DIR, BROWSER_ALLOW_LOCAL,
+                         BROWSER_ALLOWED_HOSTS, BROWSER_ARTIFACT_DIR,
+                         BROWSER_ENABLED, BROWSER_FULL_PAGE,
+                         BROWSER_MAX_SCREENSHOT_BYTES, BROWSER_TIMEOUT,
+                         BROWSER_WORKSPACE_ROOT, COMMAND_TOKEN, EMAIL_IMAGES,
                          FAILED_LABEL, FROM_ADDRESS, MAX_SEND_ATTEMPTS,
                          PANEL_URL, PROCESSED_LABEL, PROGRESS_UPDATES,
                          PROGRESS_BATCH_EVENTS, PROGRESS_FLUSH_SECONDS,
@@ -135,16 +140,24 @@ def _send_cached_reply(svc, entry):
         return False
 
 
+def _cleanup_browse_artifacts(paths):
+    browser_mod.cleanup_artifacts(paths, BROWSER_ARTIFACT_DIR)
+
+
 def _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
                    msg_id_header, references, plain, html_body, pending_store,
-                   images=None):
+                   images=None, cleanup_paths=None):
     """Cache the reply, send it, mark processed. Send failures never lose the
     reply: it is retried from the pending store on later passes. `images`
-    (validated inline-image dicts) survive retries via the pending entry."""
+    (validated inline-image dicts) survive retries via the pending entry.
+    `cleanup_paths` are private browse artifacts retained until delivery or
+    retry exhaustion, then removed without following symlinks."""
     entry = {"msg_id": msg_id, "to": sender_addr, "subject": subject,
              "reply": plain, "html": html_body, "thread_id": thread_id,
              "in_reply_to": msg_id_header, "references": references,
              "attempts": 1, "images": images or []}
+    if cleanup_paths is not None:
+        entry["cleanup_paths"] = [str(p) for p in cleanup_paths]
     pending_store[msg_id] = entry
     pending.save_pending(pending_store)
 
@@ -155,6 +168,7 @@ def _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
         # re-running the agent from scratch
         gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
         pending.delete_pending(msg_id)
+        _cleanup_browse_artifacts(entry.get("cleanup_paths"))
     else:
         log.warning("reply cached; will retry send (%d/%d attempts used)",
                     entry["attempts"], MAX_SEND_ATTEMPTS)
@@ -245,6 +259,100 @@ def _collect_inline_images(refs, workspace=None):
             if ref and ref not in seen:
                 notes.setdefault(ref, "too many images in one reply")
     return infos, notes
+
+
+def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
+                msg_id_header, references, cmd_args, remainder, pending_store):
+    """Handle /browse without invoking an agent backend or its tools."""
+    def deliver_notice(text):
+        plain, html_body = tui.render_plain_notice(text)
+        _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
+                       msg_id_header, references, plain, html_body, pending_store)
+
+    if not BROWSER_ENABLED:
+        deliver_notice("browser commands are disabled by config (browser_enabled: false)")
+        return
+    if not EMAIL_IMAGES:
+        deliver_notice("screenshots are disabled by config (email_images: false)")
+        return
+    if not cmd_args:
+        deliver_notice("usage: /browse <http(s) URL> [instructions]")
+        return
+
+    raw_url = cmd_args[0]
+    instruction = " ".join(cmd_args[1:]).strip()
+    if remainder:
+        instruction = (instruction + "\n" + remainder).strip()
+    instruction = instruction[:2000]
+    screenshot = None
+    try:
+        result = browser_mod.capture(
+            raw_url,
+            artifact_dir=BROWSER_ARTIFACT_DIR,
+            workspace_root=BROWSER_WORKSPACE_ROOT,
+            allow_local=BROWSER_ALLOW_LOCAL,
+            allowed_hosts=BROWSER_ALLOWED_HOSTS,
+            timeout=BROWSER_TIMEOUT,
+            full_page=BROWSER_FULL_PAGE,
+            max_bytes=BROWSER_MAX_SCREENSHOT_BYTES,
+        )
+        screenshot = Path(result["screenshot"]).resolve()
+        image_ref = screenshot.relative_to(
+            Path(BROWSER_WORKSPACE_ROOT).resolve()).as_posix()
+    except browser_mod.BrowserError as exc:
+        deliver_notice(f"[browse error] {exc}")
+        return
+    except Exception as exc:
+        log.warning("browse capture failed (%s)", type(exc).__name__)
+        if screenshot is not None:
+            browser_mod.cleanup_artifacts([str(screenshot)], BROWSER_ARTIFACT_DIR)
+        deliver_notice("[browse error] browser capture failed")
+        return
+
+    final_url = " ".join(str(result.get("url") or raw_url).split())[:2048]
+    final_url = browser_mod.redact_url(final_url)
+    title = " ".join(str(result.get("title") or "(untitled)").split())[:200]
+    text = str(result.get("text") or "").replace("\x00", "").strip()[:12000]
+    def clean_text(value):
+        return "".join(ch for ch in str(value or "")
+                       if ch in "\n\t" or (ord(ch) >= 32 and ord(ch) != 127))
+    instruction = clean_text(instruction)[:2000]
+    final_url = clean_text(final_url)
+    title = clean_text(title)
+    text = clean_text(text).strip()
+    log.info("browse captured (thread %s, host %s)",
+             thread_id, result.get("host") or "unknown")
+    report = f"[browse report] {final_url}\n\nTitle: {title}\n\n"
+    if instruction:
+        report += "Request: " + instruction + "\n\n"
+    report += "Extracted text:\n" + (text or "(no visible text)")
+
+    try:
+        infos, notes = _collect_inline_images(
+            [image_ref], workspace=BROWSER_WORKSPACE_ROOT)
+    except Exception:
+        log.exception("browse image validation failed")
+        infos, notes = [], {}
+    image_infos = {info["ref"]: info["cid"] for info in infos}
+    images_for_send = [{"cid": info["cid"], "path": info["path"],
+                        "mime": info["mime"]} for info in infos]
+    answer = report
+    if image_ref:
+        answer += "\n\n```email-image\n" + image_ref + "\n```"
+    try:
+        plain, html_body = tui.render_summary(
+            None, answer, status="done", subject=subject,
+            image_infos=image_infos, image_notes=notes)
+        plain += ui.nav_footer_plain()
+        html_body += ui.nav_footer_html()
+    except Exception:
+        log.exception("browse reply render failed")
+        plain, html_body = tui.render_plain_notice(
+            report + "\n\n[screenshot could not be rendered]")
+        images_for_send = []
+    _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
+                   msg_id_header, references, plain, html_body, pending_store,
+                   images=images_for_send, cleanup_paths=[str(screenshot)])
 
 
 def _wait_terminal_decision(approvals_dir, rid, timeout):
@@ -436,6 +544,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             log.info("replied to thread %s (retry)", entry["thread_id"])
             gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
             pending.delete_pending(msg_id)
+            _cleanup_browse_artifacts(entry.get("cleanup_paths"))
             return
         entry["attempts"] += 1
         pending.save_pending(pending_store)
@@ -445,6 +554,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                       msg_id, entry["attempts"], FAILED_LABEL)
             gmail.mark_message(svc, msg_id, labels[FAILED_LABEL])
             pending.delete_pending(msg_id)
+            _cleanup_browse_artifacts(entry.get("cleanup_paths"))
         else:
             log.warning("reply cached; will retry send (%d/%d attempts used)",
                         entry["attempts"], MAX_SEND_ATTEMPTS)
@@ -527,6 +637,11 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             if (info.get("terminal") and info.get("terminal_bare")
                     and cmd not in ("terminal", "stop")):
                 break  # bare mode: not a control command — the rest is shell input
+            if cmd == "browse":
+                _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
+                            msg_id_header, references, cmd_args,
+                            parse.command_remainder(body), pending_store)
+                return
             commands.respond(cmd, cmd_args, ctx)
             # /terminal exit may have flipped the mode mid-chain: the next
             # reply's badge must reflect the CURRENT mode
