@@ -6029,20 +6029,25 @@ try:
         dispatch.handle_message(_browse_svc, {"id": "browse-1"}, LABELS,
                                 _browse_threads, qwen)
         _first_shot = _artifact / f"{1:032x}.png"
-        check("browse failed send retains screenshot for retry",
-              not _browse_sends and _first_shot.exists()
+        _first_texts = list(_artifact.glob("*.txt"))
+        check("browse failed send retains screenshot and text for retry",
+              not _browse_sends and _first_shot.exists() and len(_first_texts) == 1
               and core_pending.load_pending() != {})
         _browse_send_should_fail[0] = False
         dispatch.handle_message(_browse_svc, {"id": "browse-1"}, LABELS,
                                 _browse_threads, qwen)
-        check("browse retry sends report and screenshot",
+        check("browse retry sends report, screenshot, and text attachment",
               len(_browse_sends) == 1
               and "browse report" in _browse_sends[0][0]
-              and "Visible page text" in _browse_sends[0][0]
+              and "Full text extract:" in _browse_sends[0][0]
+              and "Visible page text" not in _browse_sends[0][0]
               and len(_browse_sends[0][1].get("inline_images") or []) == 1
+              and len(_browse_sends[0][1].get("attachments") or []) == 1
+              and _browse_sends[0][1]["attachments"][0]["filename"].endswith(".txt")
               and "cid:" in (_browse_sends[0][1].get("html") or ""))
-        check("browse successful retry cleans screenshot and pending entry",
-              not _first_shot.exists() and core_pending.load_pending() == {})
+        check("browse successful retry cleans artifacts and pending entry",
+              not _first_shot.exists() and not list(_artifact.glob("*.txt"))
+              and core_pending.load_pending() == {})
 
         _browse_svc.u.msgs.raws["browse-2"] = cmd_msg_raw("/browse file:///etc/passwd")
         _browse_svc.u.msgs.threads["browse-2"] = "t-browse-2"
@@ -6070,6 +6075,32 @@ try:
                                 _browse_threads, qwen)
         check("browse disabled returns notice without capture",
               len(_browse_calls) == _calls_before_disabled and "disabled" in _browse_sends[-1][0])
+
+        _mime_svc = FakeSvc()
+        _orig_mime_read_image = core_gmail._read_inline_image
+        _orig_mime_read_text = core_gmail._read_text_attachment
+        core_gmail._read_inline_image = lambda img: b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        core_gmail._read_text_attachment = lambda attachment: b"Full extracted text"
+        try:
+            _orig_browse_send(
+                _mime_svc, "a@b.c", "browse", "short report", "t-browse-mime",
+                None, None, html="<p>short report</p>",
+                inline_images=[{"cid": "img1", "path": "shot.png", "mime": "image/png"}],
+                attachments=[{"path": "extract.txt", "filename": "extract.txt",
+                              "mime": "text/plain"}])
+            _mime_msg = message_from_bytes(base64.urlsafe_b64decode(
+                _mime_svc.u.msgs.sent[-1]["raw"]))
+            _mime_types = [part.get_content_type() for part in _mime_msg.walk()]
+            _text_part = next(part for part in _mime_msg.walk()
+                              if part.get_filename() == "extract.txt")
+            check("browse MIME nests related images and attaches UTF-8 text",
+                  _mime_msg.get_content_type() == "multipart/mixed"
+                  and "multipart/related" in _mime_types
+                  and "image/png" in _mime_types
+                  and _text_part.get_payload(decode=True) == b"Full extracted text")
+        finally:
+            core_gmail._read_inline_image = _orig_mime_read_image
+            core_gmail._read_text_attachment = _orig_mime_read_text
 finally:
     browser_mod.socket.getaddrinfo = _orig_browse_getaddrinfo
     browser_mod.capture = _orig_browse_capture

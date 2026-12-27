@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from core import sanitize
+from core.fsutil import write_private
 
 log = logging.getLogger("email-agent")
 
@@ -24,7 +25,7 @@ _MAX_TEXT_CHARS = 12000
 _MAX_TITLE_CHARS = 200
 _MAX_PAGE_DIMENSION = 16384
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
-_ARTIFACT_NAME_RE = re.compile(r"^[0-9a-f]{32}\.png$")
+_ARTIFACT_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(?:png|txt)$")
 
 
 class BrowserError(Exception):
@@ -116,7 +117,7 @@ class URLValidator:
 
 
 def cleanup_old_artifacts(artifact_dir, max_age_seconds=86400):
-    """Best-effort removal of old PNGs; never follows symlinks."""
+    """Best-effort removal of old screenshot/text artifacts; never follows symlinks."""
     root = Path(artifact_dir)
     cutoff = time.time() - max_age_seconds
     try:
@@ -175,6 +176,24 @@ def _handle_websocket(validator, origin, websocket):
             websocket.close()
         except Exception:
             pass
+
+
+def write_text_artifact(text, artifact_dir):
+    """Write extracted text as a private UTF-8 .txt artifact."""
+    try:
+        root = Path(artifact_dir).resolve()
+    except (OSError, RuntimeError):
+        raise BrowserError("invalid browser artifact directory")
+    if not root.is_dir():
+        raise BrowserError("browser artifact directory is unavailable")
+    path = root / (uuid.uuid4().hex + ".txt")
+    if path.exists() or path.is_symlink():
+        raise BrowserError("could not allocate a text artifact")
+    try:
+        write_private(path, str(text))
+    except OSError:
+        raise BrowserError("could not write the text extract")
+    return path
 
 
 def capture(url, artifact_dir, workspace_root, allow_local=False,

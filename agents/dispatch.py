@@ -133,7 +133,8 @@ def _send_cached_reply(svc, entry):
         gmail.send_reply(svc, entry["to"], entry["subject"], entry["reply"],
                          entry["thread_id"], entry["in_reply_to"],
                          entry["references"], html=entry.get("html"),
-                         inline_images=entry.get("images") or None)
+                         inline_images=entry.get("images") or None,
+                         attachments=entry.get("attachments"))
         return True
     except Exception:
         log.exception("failed to send reply for message %s", entry["msg_id"])
@@ -146,18 +147,21 @@ def _cleanup_browse_artifacts(paths):
 
 def _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
                    msg_id_header, references, plain, html_body, pending_store,
-                   images=None, cleanup_paths=None):
+                   images=None, cleanup_paths=None, attachments=None):
     """Cache the reply, send it, mark processed. Send failures never lose the
     reply: it is retried from the pending store on later passes. `images`
     (validated inline-image dicts) survive retries via the pending entry.
     `cleanup_paths` are private browse artifacts retained until delivery or
-    retry exhaustion, then removed without following symlinks."""
+    retry exhaustion, then removed without following symlinks. `attachments`
+    are UTF-8 text files retained through the same pending-reply lifecycle."""
     entry = {"msg_id": msg_id, "to": sender_addr, "subject": subject,
              "reply": plain, "html": html_body, "thread_id": thread_id,
              "in_reply_to": msg_id_header, "references": references,
              "attempts": 1, "images": images or []}
     if cleanup_paths is not None:
         entry["cleanup_paths"] = [str(p) for p in cleanup_paths]
+    if attachments is not None:
+        entry["attachments"] = [dict(a) for a in attachments]
     pending_store[msg_id] = entry
     pending.save_pending(pending_store)
 
@@ -295,6 +299,7 @@ def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
             instruction = (instruction + "\n" + remaining).strip()
     instruction = instruction[:2000]
     screenshot = None
+    text_artifact = None
     try:
         result = browser_mod.capture(
             raw_url,
@@ -332,10 +337,24 @@ def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
     text = clean_text(text).strip()
     log.info("browse captured (thread %s, host %s)",
              thread_id, result.get("host") or "unknown")
+    try:
+        text_artifact = browser_mod.write_text_artifact(
+            text or "(no visible text)", BROWSER_ARTIFACT_DIR)
+    except browser_mod.BrowserError as exc:
+        if screenshot is not None:
+            browser_mod.cleanup_artifacts([str(screenshot)], BROWSER_ARTIFACT_DIR)
+        deliver_notice(f"[browse error] {exc}")
+        return
+    except Exception as exc:
+        log.warning("browse text artifact failed (%s)", type(exc).__name__)
+        if screenshot is not None:
+            browser_mod.cleanup_artifacts([str(screenshot)], BROWSER_ARTIFACT_DIR)
+        deliver_notice("[browse error] could not write the text extract")
+        return
     report = f"[browse report] {final_url}\n\nTitle: {title}\n\n"
     if instruction:
         report += "Request: " + instruction + "\n\n"
-    report += "Extracted text:\n" + (text or "(no visible text)")
+    report += f"Full text extract: {text_artifact.name}\n"
 
     try:
         infos, notes = _collect_inline_images(
@@ -362,7 +381,11 @@ def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
         images_for_send = []
     _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
                    msg_id_header, references, plain, html_body, pending_store,
-                   images=images_for_send, cleanup_paths=[str(screenshot)])
+                   images=images_for_send,
+                   attachments=[{"path": str(text_artifact),
+                                 "filename": text_artifact.name,
+                                 "mime": "text/plain"}],
+                   cleanup_paths=[str(screenshot), str(text_artifact)])
 
 
 def _wait_terminal_decision(approvals_dir, rid, timeout):

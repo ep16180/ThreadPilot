@@ -307,8 +307,98 @@ def _read_inline_image(img):
     return data
 
 
+_INLINE_TEXT_MAX = 1024 * 1024
+_ATTACHMENT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,255}$")
+
+
+def _read_text_attachment(attachment):
+    """Read a small UTF-8 text attachment through the pinned workspace fd."""
+    path = str(attachment.get("path") or "")
+    filename = str(attachment.get("filename") or "")
+    if not _ATTACHMENT_NAME_RE.fullmatch(filename):
+        log.warning("text attachment %s: unsafe filename; skipping", filename)
+        return None
+    root, root_fd = _image_root()
+    if root_fd is None:
+        log.warning("text attachment %s: workspace root unavailable; skipping", path)
+        return None
+    try:
+        p = Path(path)
+        if not p.is_absolute() or not p.is_relative_to(root):
+            log.warning("text attachment %s: outside trusted workspace; skipping", path)
+            return None
+        rel_parts = p.relative_to(root).parts
+        if not rel_parts or ".." in rel_parts:
+            log.warning("text attachment %s: invalid relative path; skipping", path)
+            return None
+        fd = _walk_from_fd(root_fd, rel_parts)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning("text attachment %s: cannot open safely (%s); skipping", path, exc)
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            log.warning("text attachment %s: not a regular file; skipping", path)
+            return None
+        if st.st_size > _INLINE_TEXT_MAX:
+            log.warning("text attachment %s: exceeds size limit; skipping", path)
+            return None
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, _INLINE_READ_CHUNK)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _INLINE_TEXT_MAX:
+                log.warning("text attachment %s: exceeds size limit; skipping", path)
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError as exc:
+        log.warning("text attachment %s: read failed (%s); skipping", path, exc)
+        return None
+    finally:
+        os.close(fd)
+
+
+def _add_inline_image_parts(container, images):
+    attached = 0
+    total = 0
+    for img in images:
+        if attached >= sanitize.IMAGES_MAX_COUNT:
+            log.warning("inline image count budget (%d) reached; skipping the rest",
+                        sanitize.IMAGES_MAX_COUNT)
+            break
+        data = _read_inline_image(img)
+        if data is None:
+            continue
+        if total + len(data) > sanitize.IMAGES_MAX_TOTAL:
+            log.warning("inline image %s exceeds the total budget (%d bytes); skipping",
+                        img.get("path"), sanitize.IMAGES_MAX_TOTAL)
+            continue
+        total += len(data)
+        attached += 1
+        cid = str(img["cid"])
+        maintype, _, subtype = str(img["mime"]).partition("/")
+        part = MIMEBase(maintype, subtype)
+        part.set_payload(data)
+        encode_base64(part)
+        part.add_header("Content-Disposition", f'inline; filename="{cid}"')
+        part.add_header("Content-ID", f"<{cid}>")
+        container.attach(part)
+
+
+def _make_alternative(body, html):
+    inner = EmailMessage()
+    inner.set_content(body)
+    if html:
+        inner.add_alternative(html, subtype="html")
+    return inner
+
+
 def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
-               html=None, inline_images=None, label_ids=None):
+               html=None, inline_images=None, label_ids=None, attachments=None):
     """Send an in-thread reply. With `html`, sends multipart/alternative
     (plain first, HTML second) so TUI-styled mail degrades gracefully.
 
@@ -320,6 +410,9 @@ def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
     root (never the entry's own fields — see _read_inline_image), with
     count/total budgets re-enforced; entries that fail any gate are skipped
     with a warning: a bad or missing image must never lose the reply.
+    Text attachments are read through the same pinned root and sent as UTF-8
+    `text/plain` attachments. Invalid or missing files are skipped without
+    losing the reply.
     """
     # folded headers from the original message may contain newlines, which
     # the email module rejects when re-setting them
@@ -341,7 +434,27 @@ def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
               if isinstance(img, dict)
               and _CID_SAFE_RE.fullmatch(str(img.get("cid") or ""))
               and img.get("path") and img.get("mime")]
-    if images:
+    safe_attachments = []
+    for attachment in attachments or []:
+        if not isinstance(attachment, dict):
+            continue
+        filename = str(attachment.get("filename") or "")
+        if attachment.get("mime") != "text/plain" or not _ATTACHMENT_NAME_RE.fullmatch(filename) \
+                or not attachment.get("path"):
+            log.warning("text attachment %s: unsupported type or filename; skipping", filename)
+            continue
+        safe_attachments.append(attachment)
+    if safe_attachments:
+        reply.make_mixed()
+        if images:
+            related = EmailMessage()
+            related.make_related()
+            related.attach(_make_alternative(body, html))
+            reply.attach(related)
+            _add_inline_image_parts(related, images)
+        else:
+            reply.attach(_make_alternative(body, html))
+    elif images:
         # Inline images need a multipart/related envelope. Two EmailMessage
         # API traps: make_related() refuses to convert FROM alternative, and
         # add_attachment() always forces the top level to mixed. So build the
@@ -386,6 +499,17 @@ def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
         reply.set_content(body)
         if html:
             reply.add_alternative(html, subtype="html")
+    for attachment in safe_attachments:
+        data = _read_text_attachment(attachment)
+        if data is None:
+            continue
+        part = MIMEBase("text", "plain")
+        part.set_payload(data)
+        encode_base64(part)
+        part.replace_header("Content-Type", 'text/plain; charset="utf-8"')
+        part.add_header("Content-Disposition",
+                        f'attachment; filename="{attachment["filename"]}"')
+        reply.attach(part)
     raw = base64.urlsafe_b64encode(reply.as_bytes()).decode()
     send_body = {"raw": raw, "threadId": thread_id}
     if label_ids:

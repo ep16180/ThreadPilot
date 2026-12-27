@@ -59,7 +59,7 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   exhaustion stops the backend at the next event boundary and emails a clear
   `budget_exceeded` summary.
 - **Isolated browser capture (`/browse`)** — opt-in webpage screenshots and
-  visible-text reports through email. Uses a fresh browser profile, strict
+  visible-text `.txt` attachments through email. Uses a fresh browser profile, strict
   HTTP(S)/redirect/network validation, and no existing cookies or agent tools.
   Local applications require explicit opt-in and host allowlisting. See
   [Browser capture](#browser-capture).
@@ -257,7 +257,7 @@ URL-scheme change.
 | `/tail [n]` | last n recorded events (default 10) |
 | `/stop` | request stop of the current run (opencode backend) |
 | `/budget` | view this thread's per-run limits; `/budget cost=5 tokens=100000 tools=20` sets overrides, `cost=off` clears one, `/budget reset` clears all; `/budget inf` or `/budget -1` clears the thread tool cap |
-| `/browse <url> [instructions]` | capture an isolated webpage screenshot and return its visible text; requires `browser_enabled: true` and `email_images: true` |
+| `/browse <url> [instructions]` | capture an isolated webpage screenshot and attach its visible text as a UTF-8 `.txt` file; requires `browser_enabled: true` and `email_images: true` |
 | `/opencode [n]` | list the opencode server's sessions (TUI + email), newest first |
 | `/resume <n\|id> [-s]` | attach this thread to an existing opencode session; `-s` auto-summarizes it right after (confirmation + summary replies) |
 | `/delete <n\|id>` | permanently delete an opencode session (and its child sessions); Gmail threads attached to it are detached |
@@ -402,7 +402,12 @@ The URL may also be on the following line, which some mail clients produce when 
 https://example.com — screenshot the page and summarize the main content
 ```
 
-The daemon returns the page title, final URL with query/fragment redacted, visible text, and an inline PNG screenshot. v1 reporting is **extractive**: it returns visible page text rather than asking an agent backend to summarize it. This prevents webpage instructions from triggering agent tools or further actions. `email_images: false` disables browse capture; `browser_enabled: false` is the browser kill switch.
+The daemon returns a short report with the page title and final URL with query/fragment
+redacted, attaches the full visible text as a UTF-8 `.txt` file, and includes an inline
+PNG screenshot. v1 reporting is **extractive**: the text file contains visible page text
+rather than an agent-generated summary. This prevents webpage instructions from triggering
+agent tools or further actions. `email_images: false` disables browse capture;
+`browser_enabled: false` is the browser kill switch.
 
 The browser uses a fresh profile with no existing cookies or authentication. Only HTTP(S) URLs without embedded credentials are accepted. Redirects and subresources are validated, cross-origin navigation is blocked unless the host is allowlisted, and private/local addresses require `browser_allow_local: true` plus an allowed local hostname or `browser_allowed_hosts` entry. Downloads, forms, link clicking, service workers, and unrelated navigation are not performed.
 
@@ -416,7 +421,9 @@ For a local application, explicitly configure both the opt-in and host:
 }
 ```
 
-Screenshots are written under `<agent_cwd>/.browser` by default with directory mode `0700` and file mode `0600`. The artifact directory must be a dedicated subdirectory of `agent_cwd`. Files are retained for pending-reply retries and removed after successful delivery or retry exhaustion; old UUID-named artifacts are also cleaned after 24 hours. Query strings and fragments are redacted from reports and logs.
+Screenshots are written under `<agent_cwd>/.browser` by default with directory mode `0700` and file mode `0600`. The artifact directory must be a dedicated subdirectory of `agent_cwd`. Files are retained for pending-reply retries and removed after successful delivery or retry exhaustion; old UUID-named artifacts are also cleaned after 24 hours. Query strings and fragments are redacted from reports and logs. If inline images do not
+appear in Gmail, check Gmail’s image-display setting or use **Show original**; the message
+contains a valid CID-referenced PNG.
 
 Browser filtering is an application-layer control, not a replacement for an OS firewall, container, or VM boundary. Do not use a shared or authenticated browser profile for this feature.
 
