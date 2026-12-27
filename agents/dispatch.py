@@ -14,9 +14,10 @@ A backend module exposes:
               stop_event=None, session_out=None) -> str
         title: suggested session title (the email subject), for backends whose
         CLI supports naming sessions; may be ignored
-        stop_event: threading.Event; when set the backend should wind the run
-        down and return "" (opencode terminates its child; qwen ignores it —
-        its approval gate turns /stop into a denial)
+        stop_event: threading.Event; when set both backends terminate their
+        child process group at the next event boundary. This is used for
+        user stops and resource-budget cancellation; approval gates still
+        turn /stop into a denial while waiting.
         session_out: dict; the backend records the session id it ACTUALLY used
         (a fresh-session fallback differs from the one passed in). dispatch
         persists a changed id so later emails resume the live session.
@@ -56,7 +57,7 @@ from email.utils import parseaddr
 
 from agents import commands, md, progress, terminal, tui, ui
 from agents.approvals import ApprovalsManager
-from core import gmail, parse, pending, runstate, sanitize, sessions, version
+from core import budgets, gmail, parse, pending, runstate, sanitize, sessions, version
 from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          AGENT_ENABLED, APPROVAL_TIMEOUT, APPROVALS_DIR,
                          ATTACHMENT_DIR, COMMAND_TOKEN, EMAIL_IMAGES,
@@ -609,9 +610,11 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
 
     prompt = build_prompt(sender_addr, subject, body, len(att_paths))
 
-    # run state powers /status, /tail and the TUI digests; the Agent/Active
-    # label shows the thread as "running" on the Gmail label board
-    state = runstate.begin(thread_id, subject, session_id, backend.name)
+    # run state powers /status, /tail, resource budgets and the TUI digests;
+    # the Agent/Active label shows the thread as "running" on the Gmail board
+    pref_info = sessions.session_info(thread_sessions.get(thread_id))
+    state = runstate.begin(thread_id, subject, session_id, backend.name,
+                           limits=budgets.effective_limits(pref_info))
     ui.apply_status(svc, labels, msg_id, "active",
                     remove=[STATUS_LABELS["done"], STATUS_LABELS["error"],
                             STATUS_LABELS["waiting"]])
@@ -624,17 +627,21 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             batch_events=PROGRESS_BATCH_EVENTS, flush_seconds=PROGRESS_FLUSH_SECONDS)
         reporter.start()
 
-    on_event = None
-    if PROGRESS_UPDATES != "off":
-        def on_event(kind, payload):
-            runstate.record(state, kind, payload)
-            if reporter is not None:
-                reporter.on_event(kind, payload)
-            else:  # "live": legacy one-email-per-event
-                text = _format_live_event(kind, payload)
-                if text:
-                    gmail.send_reply(svc, sender_addr, subject, text, thread_id,
-                                     msg_id_header, references)
+    def on_event(kind, payload):
+        # Accounting is always on: budgets and /status must work even when
+        # progress emails are disabled. Only the optional presentation is gated.
+        previous_budget_reason = state.budget_reason
+        runstate.record(state, kind, payload)
+        if state.budget_reason and state.budget_reason != previous_budget_reason:
+            log.warning("resource budget exceeded for thread %s: %s",
+                        thread_id, state.budget_reason)
+        if reporter is not None:
+            reporter.on_event(kind, payload)
+        elif PROGRESS_UPDATES == "live":  # legacy one-email-per-event
+            text = _format_live_event(kind, payload)
+            if text:
+                gmail.send_reply(svc, sender_addr, subject, text, thread_id,
+                                 msg_id_header, references)
 
     manager = None
     if APPROVAL_MODE in ("confirm", "strict") and backend.supports_approvals:
@@ -644,7 +651,6 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             msg_id=msg_id)
         manager.start()
     session_out = {}
-    pref_info = sessions.session_info(thread_sessions.get(thread_id))
     run_kwargs = {}
     if pref_info.get("agent"):
         run_kwargs["agent"] = pref_info["agent"]
@@ -672,7 +678,21 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             reporter.close()   # final digest flush before the summary reply
             reporter.stop()
 
-    if state.stop_requested.is_set() and status == "done" and not summary:
+    if state.budget_reason:
+        # Budget cancellation wins over a backend error/empty result caused by
+        # the kill itself. If the backend returned a complete answer normally,
+        # keep it and append the budget notice instead of discarding it.
+        budget_notice = ("[agent stopped: resource budget exceeded]\n\n"
+                         + state.budget_reason + "\n\nUsage: "
+                         + budgets.usage_text(state)
+                         + "\n\nAdjust this thread's limits with /budget; "
+                           "global hard caps still apply. Changes apply to the next run.")
+        if status == "done" and summary:
+            summary = summary + "\n\n" + budget_notice
+        else:
+            summary = budget_notice
+        status = "budget_exceeded"
+    elif state.stop_requested.is_set() and status == "done" and not summary:
         summary = "[agent stopped by user request]"
         status = "stopped"
     runstate.finish(thread_id, status)

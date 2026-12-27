@@ -9,6 +9,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import budgets
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_FILE = ROOT / "config.json"
 SESSIONS_FILE = ROOT / "sessions.json"
@@ -46,6 +48,9 @@ DEFAULTS = {
     "opencode_auto_approve": True,  # pass --auto: auto-approve permissions not explicitly denied
     "terminal_timeout": 120,     # seconds a /terminal-mode command may run;
                                  # afterwards the whole process group is killed
+    "max_cost_per_run": None,     # optional global hard cap per agent run
+    "max_tokens_per_run": None,   # optional total input+output token cap
+    "max_tool_calls_per_run": None,  # optional tool-call cap per agent run
     "max_messages_per_pass": 20,
     "max_send_attempts": 3,      # reply-send tries before the message is labeled failed
     "model": None,               # optional qwen -m override
@@ -133,6 +138,13 @@ def load_config(path=None):
     if cfg["terminal_approval_timeout"] <= 0:
         raise SystemExit("config.json: terminal_approval_timeout must be a "
                          "positive number of seconds")
+    for key, name in (("max_cost_per_run", "cost"),
+                      ("max_tokens_per_run", "tokens"),
+                      ("max_tool_calls_per_run", "tools")):
+        try:
+            cfg[key] = budgets.normalize_limit(name, cfg.get(key))
+        except ValueError as exc:
+            raise SystemExit(f"config.json: {key}: {exc}")
     if cfg.get("command_token") and len(str(cfg["command_token"]).strip()) < 8:
         raise SystemExit("config.json: command_token must be at least 8 characters")
     # panel_url lands in email footers as an <a href> — only http(s) ever
@@ -184,6 +196,9 @@ APPROVAL_TIMEOUT = int(CFG["approval_timeout"])
 OPENCODE_TIMEOUT = int(CFG["opencode_timeout"] or CFG["qwen_timeout"])
 OPENCODE_AUTO_APPROVE = _as_bool(CFG["opencode_auto_approve"])
 TERMINAL_TIMEOUT = int(CFG.get("terminal_timeout") or 120)
+MAX_COST_PER_RUN = CFG["max_cost_per_run"]
+MAX_TOKENS_PER_RUN = CFG["max_tokens_per_run"]
+MAX_TOOL_CALLS_PER_RUN = CFG["max_tool_calls_per_run"]
 UI_LABELS = _as_bool(CFG["ui_labels"])
 UI_DAEMON_ADDRESS = CFG.get("ui_daemon_address") or FROM_ADDRESS
 PROGRESS_BATCH_EVENTS = int(CFG["progress_batch_events"])

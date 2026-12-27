@@ -519,7 +519,7 @@ async function loadSessions() {
       : '<span class="badge amber">terminal</span>';
     else mode = '<span class="badge blue">agent</span>';
     const status = s.status
-      ? `<span class="badge ${s.status === "error" ? "red" : "gray"}">${esc(s.status)}</span>`
+      ? `<span class="badge ${s.status === "error" || s.status === "budget_exceeded" ? "red" : "gray"}">${esc(s.status)}</span>`
       : '<span class="muted">—</span>';
     const title = esc((s.title || "").slice(0, 60));  // slice raw, then escape
     html += `<tr><td class="mono" title="${esc(s.thread)}">${esc(s.thread.slice(0, 12))}…`

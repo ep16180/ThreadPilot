@@ -18,7 +18,7 @@ import textwrap
 from datetime import datetime
 
 from agents import md
-from core import parse, version
+from core import budgets, parse, version
 
 COLS = 72  # hard-wrap width: pre-wrap reflows anything wider
 
@@ -141,7 +141,7 @@ def _header(state=None, status_word=None, subject=None):
     line1 = f"┌─ {backend} · {sid} · {subj}"
     if state is not None:
         line2 = (f"│ {status_word or state.status} · {_clock(state.started)} · "
-                 f"{len(state.tools)} tools · in {state.tokens_in:,} / "
+                 f"{state.tool_calls} tools · in {state.tokens_in:,} / "
                  f"out {state.tokens_out:,}")
     else:
         line2 = f"│ {status_word or ''} {_clock()}".rstrip()
@@ -350,7 +350,7 @@ def render_status(state, info=None):
         f"status:    {state.status}",
         f"started:   {_clock(state.started)}  ({state.duration()}s ago)",
         f"steps:     {state.steps}",
-        f"tools:     {len(state.tools)}",
+        f"tools:     {state.tool_calls}",
         f"tokens:    {state.tokens_in:,} in / {state.tokens_out:,} out",
         f"cost:      ${state.cost:.3f}",
         f"version:   v{version.CURRENT_VERSION}",
@@ -361,6 +361,16 @@ def render_status(state, info=None):
     rates = rate_line(state)
     if rates:
         lines.append(f"rates:     {rates}")
+    if state.limits:
+        budget_parts = []
+        for key in budgets.LIMIT_NAMES:
+            if key in state.limits:
+                budget_parts.append(
+                    f"{key} {budgets.format_limit(key, state.limits[key])}")
+        lines.append("budget:    " + " | ".join(budget_parts))
+        lines.append("usage:     " + budgets.usage_text(state))
+    if state.budget_reason:
+        lines.append("budget stop: " + state.budget_reason)
     if state.stop_requested.is_set():
         lines.append("stop:      requested")
     recent = list(state.events)[-5:]
@@ -440,6 +450,7 @@ def render_help(unknown=None):
         "/open <n>         details for session #n from /sessions",
         "/tail [n]         last n recorded events (default 10)",
         "/stop             request stop (between runs; immediate during approvals)",
+        "/budget           view/set this thread's per-run cost/token/tool limits",
         "/opencode [n]     list opencode server sessions (TUI + email), newest first",
         "/resume <n|id> [-s]  attach to an existing session (-s: auto-summarize)",
         "/delete <n|id>    delete an opencode session (and its child sessions)",

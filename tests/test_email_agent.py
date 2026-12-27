@@ -5403,5 +5403,311 @@ if _panel_path.exists():
         check("fix16: resolve_preview_path survives a symlink loop",
               t is None and err == "invalid path", str(err))
 
+# ---------- resource budgets ----------
+print("[resource budgets]")
+from agents import commands as commands_mod
+from core import budgets as budgets_mod
+import threading as _budget_threading
+
+check("budget defaults disabled",
+      all(core_config.DEFAULTS[k] is None for k in
+          ("max_cost_per_run", "max_tokens_per_run", "max_tool_calls_per_run")))
+check("budget limit validation accepts positive values",
+      budgets_mod.normalize_limit("cost", "2.5") == 2.5
+      and budgets_mod.normalize_limit("tokens", "100") == 100
+      and budgets_mod.normalize_limit("tools", 3) == 3)
+for _bad_name, _bad_value in (("cost", 0), ("cost", float("nan")),
+                              ("tokens", -1), ("tools", 1.5), ("tools", True)):
+    try:
+        budgets_mod.normalize_limit(_bad_name, _bad_value)
+        check(f"budget rejects {_bad_name}={_bad_value}", False)
+    except ValueError:
+        check(f"budget rejects {_bad_name}={_bad_value}", True)
+
+with tempfile.TemporaryDirectory() as _td_budget_cfg:
+    _cfg_path = Path(_td_budget_cfg) / "config.json"
+    _cfg_path.write_text(json.dumps({
+        "allowed_senders": [SENDER], "max_cost_per_run": 2.5,
+        "max_tokens_per_run": 500, "max_tool_calls_per_run": 4}))
+    _orig_cfg_file = core_config.CONFIG_FILE
+    core_config.CONFIG_FILE = _cfg_path
+    try:
+        _loaded_budget_cfg = core_config.load_config()
+        check("config loads positive budget limits",
+              _loaded_budget_cfg["max_cost_per_run"] == 2.5
+              and _loaded_budget_cfg["max_tokens_per_run"] == 500
+              and _loaded_budget_cfg["max_tool_calls_per_run"] == 4)
+        _cfg_path.write_text(json.dumps({
+            "allowed_senders": [SENDER], "max_tokens_per_run": 0}))
+        try:
+            core_config.load_config()
+            check("config rejects zero token budget", False)
+        except SystemExit:
+            check("config rejects zero token budget", True)
+    finally:
+        core_config.CONFIG_FILE = _orig_cfg_file
+
+_saved_global_budgets = tuple(
+    getattr(core_config, k) for k in
+    ("MAX_COST_PER_RUN", "MAX_TOKENS_PER_RUN", "MAX_TOOL_CALLS_PER_RUN"))
+core_config.MAX_COST_PER_RUN = 1.0
+core_config.MAX_TOKENS_PER_RUN = 1000
+core_config.MAX_TOOL_CALLS_PER_RUN = 5
+try:
+    _effective = budgets_mod.effective_limits({"budget": {
+        "cost": 2.0, "tokens": 500, "tools": 1, "unknown": 999}})
+    check("thread overrides are capped by global hard caps",
+          _effective == {"cost": 1.0, "tokens": 500, "tools": 1}, str(_effective))
+    _effective_bad = budgets_mod.effective_limits({"budget": {"cost": "bad"}})
+    check("invalid stored override cannot disable global cap",
+          _effective_bad.get("cost") == 1.0, str(_effective_bad))
+finally:
+    (core_config.MAX_COST_PER_RUN, core_config.MAX_TOKENS_PER_RUN,
+     core_config.MAX_TOOL_CALLS_PER_RUN) = _saved_global_budgets
+
+_budget_tools_state = runstate_mod.begin(
+    "t-budget-tools", "s", "ses_budget_tools", "fake", limits={"tools": 1})
+runstate_mod.record(_budget_tools_state, "tool", {"name": "Bash", "input": {}})
+check("tool at limit does not exceed", _budget_tools_state.budget_reason is None
+      and not _budget_tools_state.stop_requested.is_set())
+runstate_mod.record(_budget_tools_state, "tool", {"name": "Bash", "input": {}})
+check("tool over limit stops run", "tool-call budget exceeded" in
+      (_budget_tools_state.budget_reason or "")
+      and _budget_tools_state.stop_requested.is_set(),
+      str(_budget_tools_state.budget_reason))
+
+_budget_usage_state = runstate_mod.begin(
+    "t-budget-usage", "s", "ses_budget_usage", "fake",
+    limits={"cost": 0.01, "tokens": 100})
+runstate_mod.record(_budget_usage_state, "step", {
+    "tokens": {"input": 60, "output": 40}, "cost": 0.01})
+check("usage exactly at limit does not exceed",
+      _budget_usage_state.budget_reason is None)
+runstate_mod.record(_budget_usage_state, "step", {
+    "tokens": {"input": 1, "output": 0}, "cost": 0.001})
+check("cost and token over limit stop run",
+      "cost budget exceeded" in (_budget_usage_state.budget_reason or "")
+      and "token budget exceeded" in (_budget_usage_state.budget_reason or "")
+      and _budget_usage_state.stop_requested.is_set(),
+      str(_budget_usage_state.budget_reason))
+
+_invalid_budget_state = runstate_mod.begin(
+    "t-budget-invalid", "s", "ses_budget_invalid", "fake", limits={"tokens": 100})
+runstate_mod.record(_invalid_budget_state, "step", {
+    "tokens": {"input": float("nan")}, "cost": 0})
+check("malformed backend usage fails closed",
+      "invalid resource usage" in (_invalid_budget_state.budget_reason or "")
+      and _invalid_budget_state.stop_requested.is_set(),
+      str(_invalid_budget_state.budget_reason))
+
+_accounting_error_state = runstate_mod.begin(
+    "t-budget-accounting-error", "s", "ses_budget_error", "fake", limits={"tools": 10})
+runstate_mod.record(_accounting_error_state, "tool", "malformed")
+check("accounting errors fail closed for budgeted runs",
+      "failed closed" in (_accounting_error_state.budget_reason or "")
+      and _accounting_error_state.stop_requested.is_set(),
+      str(_accounting_error_state.budget_reason))
+
+_many_tools_state = runstate_mod.begin("t-budget-many", "s", "ses_many", "fake")
+for _ in range(55):
+    runstate_mod.record(_many_tools_state, "tool", {"name": "Bash", "input": {}})
+check("tool accounting is not capped by display list",
+      _many_tools_state.tool_calls == 55 and len(_many_tools_state.tools) == 50)
+
+with tempfile.TemporaryDirectory() as _td_budget_cmd:
+    _orig_cmd_sessions = core_sessions.SESSIONS_FILE
+    core_sessions.SESSIONS_FILE = Path(_td_budget_cmd) / "sessions.json"
+    _ctx_budget = commands_mod.CommandContext(
+        None, SENDER, "budget", "t-budget-command", "m-budget", "<m>", "",
+        LABELS, {}, None)
+    try:
+        _budget_result = commands_mod._budget(
+            _ctx_budget, ["cost=2", "tokens=500", "tools=3"])
+        _saved_budget = core_sessions.load_sessions()["t-budget-command"]["budget"]
+        check("/budget stores thread overrides",
+              _saved_budget == {"cost": 2.0, "tokens": 500, "tools": 3},
+              str(_saved_budget))
+        commands_mod._budget(_ctx_budget, ["cost=0"])
+        check("/budget invalid update is atomic",
+              core_sessions.load_sessions()["t-budget-command"]["budget"]
+              == _saved_budget)
+        commands_mod._budget(_ctx_budget, ["cost=off"])
+        check("/budget clears one override",
+              "cost" not in core_sessions.load_sessions()["t-budget-command"]["budget"])
+        commands_mod._budget(_ctx_budget, ["reset"])
+        check("/budget reset clears overrides",
+              "budget" not in core_sessions.load_sessions()["t-budget-command"])
+        _budget_view = commands_mod._budget(_ctx_budget, [])[0]
+        check("/budget view describes limits",
+              "resource budgets" in _budget_view and "next run" in _budget_view)
+        check("/budget command is registered and documented",
+              commands_mod._COMMANDS.get("budget") is commands_mod._budget
+              and "/budget" in tui_mod.render_help()[0])
+    finally:
+        core_sessions.SESSIONS_FILE = _orig_cmd_sessions
+
+# End-to-end dispatch: progress off must still account for usage, and a budget
+# stop must produce a budget_exceeded summary rather than an agent error.
+class _BudgetBackend:
+    name = "fakebudget"
+    timeout = 5
+    supports_approvals = False
+    cancelled = []
+    @staticmethod
+    def new_session_id():
+        return "ses_budget_dispatch"
+    @classmethod
+    def run_agent(cls, prompt, session_id, resume, attachments=(), on_event=None,
+                  title=None, stop_event=None, session_out=None):
+        if on_event:
+            on_event("tool", {"name": "Bash", "input": {"command": "true"}})
+            on_event("step", {"tokens": {"input": 60, "output": 50}, "cost": 0.02})
+        cls.cancelled.append(bool(stop_event and stop_event.is_set()))
+        return ""
+
+_budget_sends = []
+_orig_budget_send = core_gmail.send_reply
+_orig_budget_progress = dispatch.PROGRESS_UPDATES
+_orig_budget_approval = dispatch.APPROVAL_MODE
+_orig_budget_pending = core_pending.PENDING_FILE
+_orig_budget_sessions = core_sessions.SESSIONS_FILE
+_saved_global_budgets = tuple(
+    getattr(core_config, k) for k in
+    ("MAX_COST_PER_RUN", "MAX_TOKENS_PER_RUN", "MAX_TOOL_CALLS_PER_RUN"))
+core_config.MAX_COST_PER_RUN = 0.01
+core_config.MAX_TOKENS_PER_RUN = 100
+core_config.MAX_TOOL_CALLS_PER_RUN = 1
+dispatch.PROGRESS_UPDATES = "off"
+dispatch.APPROVAL_MODE = "off"
+
+def _capture_budget_send(svc, to, subject, body, thread_id, irt, refs, **kw):
+    _budget_sends.append(body)
+    return {"id": "budget-sent"}
+
+core_gmail.send_reply = _capture_budget_send
+try:
+    with tempfile.TemporaryDirectory() as _td_budget_dispatch:
+        core_pending.PENDING_FILE = Path(_td_budget_dispatch) / "pending.json"
+        core_sessions.SESSIONS_FILE = Path(_td_budget_dispatch) / "sessions.json"
+        _thread_id = "t-budget-dispatch"
+        _thread_sessions = {
+            _thread_id: core_sessions.new_entry("ses_budget_dispatch", "budget")}
+        _thread_sessions[_thread_id]["budget"] = {"cost": 0.005}
+        _svc_budget = FakeSvcCmd()
+        _svc_budget.u.msgs.raws["budget-1"] = cmd_msg_raw("run with budget")
+        _svc_budget.u.msgs.threads["budget-1"] = _thread_id
+        dispatch.handle_message(_svc_budget, {"id": "budget-1"}, LABELS,
+                                _thread_sessions, _BudgetBackend)
+        _budget_state = runstate_mod.get(_thread_id)
+        check("dispatch budget stop sends explicit summary",
+              len(_budget_sends) == 1
+              and "resource budget exceeded" in _budget_sends[0],
+              str(len(_budget_sends)))
+        check("dispatch budget state and cancellation",
+              _budget_state.status == "budget_exceeded"
+              and _budget_state.stop_requested.is_set()
+              and _BudgetBackend.cancelled == [True]
+              and _budget_state.tool_calls == 1
+              and _budget_state.tokens_in == 60)
+        check("dispatch applies thread override below global cap",
+              _budget_state.limits.get("cost") == 0.005,
+              str(_budget_state.limits))
+        check("dispatch persists budget_exceeded status",
+              core_sessions.load_sessions()[_thread_id]["status"] == "budget_exceeded")
+        check("dispatch clears successfully delivered pending reply",
+              core_pending.load_pending() == {})
+
+        class _CompleteBudgetBackend(_BudgetBackend):
+            @classmethod
+            def run_agent(cls, prompt, session_id, resume, attachments=(), on_event=None,
+                          title=None, stop_event=None, session_out=None):
+                if on_event:
+                    on_event("step", {"tokens": {"input": 60, "output": 50},
+                                      "cost": 0.02})
+                return "COMPLETE ANSWER"
+
+        _complete_thread = "t-budget-complete"
+        _thread_sessions[_complete_thread] = core_sessions.new_entry(
+            "ses_budget_complete", "complete")
+        _svc_complete = FakeSvcCmd()
+        _svc_complete.u.msgs.raws["budget-complete"] = cmd_msg_raw("complete run")
+        _svc_complete.u.msgs.threads["budget-complete"] = _complete_thread
+        dispatch.handle_message(_svc_complete, {"id": "budget-complete"}, LABELS,
+                                _thread_sessions, _CompleteBudgetBackend)
+        check("final-event budget stop preserves normally completed answer",
+              "COMPLETE ANSWER" in _budget_sends[-1]
+              and "resource budget exceeded" in _budget_sends[-1]
+              and runstate_mod.get(_complete_thread).status == "budget_exceeded")
+finally:
+    core_gmail.send_reply = _orig_budget_send
+    dispatch.PROGRESS_UPDATES = _orig_budget_progress
+    dispatch.APPROVAL_MODE = _orig_budget_approval
+    core_pending.PENDING_FILE = _orig_budget_pending
+    core_sessions.SESSIONS_FILE = _orig_budget_sessions
+    (core_config.MAX_COST_PER_RUN, core_config.MAX_TOKENS_PER_RUN,
+     core_config.MAX_TOOL_CALLS_PER_RUN) = _saved_global_budgets
+
+# Real subprocess event-boundary cancellation for both backends. Each script
+# emits one event, then sleeps; the callback sets stop_event and the consumer
+# must kill the process group instead of waiting for the sleep to finish.
+with tempfile.TemporaryDirectory() as _td_budget_proc:
+    _oc_script = Path(_td_budget_proc) / "budget-opencode.py"
+    _oc_script.write_text("""import json, time
+print(json.dumps({'type': 'text', 'part': {'text': 'first'}}), flush=True)
+time.sleep(30)
+""")
+    _oc_proc = subprocess.Popen(
+        [sys.executable, str(_oc_script)], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    _oc_stop = _budget_threading.Event()
+    _oc_start = time.time()
+    _oc_text = opencode._consume_stream(
+        _oc_proc, on_event=lambda k, p: _oc_stop.set(), stop_event=_oc_stop)
+    check("opencode stop_event kills at event boundary",
+          _oc_text == "" and time.time() - _oc_start < 5, repr(_oc_text))
+
+    _qw_script = Path(_td_budget_proc) / "budget-qwen.py"
+    _qw_script.write_text("""import json, time
+print(json.dumps({'type': 'assistant', 'message': {'content': [
+    {'type': 'text', 'text': 'first'}]}}), flush=True)
+time.sleep(30)
+""")
+    _qw_proc = subprocess.Popen(
+        [sys.executable, str(_qw_script)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    _qw_stop = _budget_threading.Event()
+    _qw_start = time.time()
+    _qw_text = qwen._consume_stream(
+        _qw_proc, "prompt", on_event=lambda k, p: _qw_stop.set(),
+        stop_event=_qw_stop)
+    check("qwen stop_event kills at event boundary",
+          _qw_text == "" and time.time() - _qw_start < 5, repr(_qw_text))
+
+    _usage_script = Path(_td_budget_proc) / "budget-qwen-usage.py"
+    _usage_script.write_text("""import json
+print(json.dumps({'type': 'assistant', 'message': {
+    'content': [{'type': 'text', 'text': 'done'}],
+    'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'cost': 0.01}}}),
+    flush=True)
+print(json.dumps({'type': 'result', 'result': 'done',
+    'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'cost': 0.01}}),
+    flush=True)
+""")
+    _usage_proc = subprocess.Popen(
+        [sys.executable, str(_usage_script)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    _usage_events = []
+    _usage_text = qwen._consume_stream(
+        _usage_proc, "prompt",
+        on_event=lambda k, p: _usage_events.append((k, p)))
+    _usage_steps = [p for k, p in _usage_events if k == "step"]
+    check("qwen usage is recorded once without result double-count",
+          _usage_text == "done" and len(_usage_steps) == 1
+          and _usage_steps[0]["tokens"] == {"input": 10, "output": 5},
+          str(_usage_steps))
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

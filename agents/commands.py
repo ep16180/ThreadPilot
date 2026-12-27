@@ -1,5 +1,5 @@
-"""Reply commands: /status /sessions /open <n> /tail [n] /stop /opencode
-/resume <n|id> /delete <n|id> /agents [n|now] /models [n|now] /terminal
+"""Reply commands: /status /sessions /open <n> /tail [n] /stop /budget
+/opencode /resume <n|id> /delete <n|id> /agents [n|now] /models [n|now] /terminal
 /new /help (/agent and /model are aliases of /agents and /models).
 
 Commands are answered locally by the daemon — no agent run, no quota. They
@@ -16,7 +16,7 @@ import time
 import uuid
 
 from agents import terminal, tui, ui
-from core import gmail, runstate, sessions
+from core import budgets, gmail, runstate, sessions
 from core.config import TERMINAL_ENABLED
 
 log = logging.getLogger("email-agent")
@@ -468,6 +468,102 @@ def _terminal(ctx, args):
         f"({'bare' if bare else 'non-strict'})")
 
 
+def _budget_description(info, state=None):
+    """Human-readable effective limits plus this thread's overrides."""
+    overrides = budgets.thread_overrides(info)
+    effective = budgets.effective_limits(info)
+    global_ = budgets.global_limits()
+    labels = {"cost": "cost", "tokens": "tokens (input + output)", "tools": "tool calls"}
+    lines = ["resource budgets (per run)"]
+    for key in budgets.LIMIT_NAMES:
+        value = effective.get(key)
+        if key in overrides and (key not in global_ or overrides[key] < global_[key]):
+            source = "thread override"
+        elif key in global_:
+            source = "global hard cap"
+            if key in overrides and overrides[key] > global_[key]:
+                source += " (thread value capped)"
+        else:
+            source = "off"
+        lines.append(f"  {labels[key]}: {budgets.format_limit(key, value)} - {source}")
+    if state is not None:
+        lines.append("  usage: " + budgets.usage_text(state))
+        if state.status == "running":
+            lines.append("  current run keeps its existing limits.")
+    lines += [
+        "",
+        "set: /budget cost=5 tokens=100000 tools=20",
+        "clear one: /budget cost=off",
+        "clear all: /budget reset",
+        "limits are snapshotted at run start; changes apply to the next run.",
+        "global hard caps cannot be raised by a thread.",
+    ]
+    return "\n".join(lines)
+
+
+def _budget(ctx, args):
+    """/budget — view or update this thread's per-run resource limits."""
+    if not args:
+        info = sessions.session_info(ctx.thread_sessions.get(ctx.thread_id))
+        return tui.render_plain_notice(
+            _budget_description(info, runstate.get(ctx.thread_id)))
+    if len(args) == 1 and args[0].lower() == "reset":
+        entry = _pref_entry(ctx)
+        if not entry.get("budget"):
+            return tui.render_plain_notice("no thread budget overrides to clear")
+        entry.pop("budget", None)
+        entry["updated"] = time.time()
+        return _commit_attach(
+            ctx, entry,
+            lambda: tui.render_plain_notice(
+                _budget_description(entry, runstate.get(ctx.thread_id))
+                + "\n\nbudget overrides cleared"),
+            f"thread {ctx.thread_id} budget overrides cleared")
+
+    # Parse everything before mutating the session entry. A bad later argument
+    # must not leave a partially applied update. Repeated keys use last-wins.
+    changes = {}
+    for arg in args:
+        if "=" not in arg:
+            return tui.render_plain_notice(
+                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
+        key, value = arg.split("=", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key not in budgets.LIMIT_NAMES:
+            return tui.render_plain_notice(
+                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
+        if value.lower() in ("off", "none", "clear"):
+            changes[key] = None
+            continue
+        try:
+            changes[key] = budgets.normalize_limit(key, value)
+        except ValueError as exc:
+            return tui.render_plain_notice(str(exc))
+    if not changes:
+        return tui.render_plain_notice(
+            "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
+
+    entry = _pref_entry(ctx)
+    current = dict(entry.get("budget")) if isinstance(entry.get("budget"), dict) else {}
+    for key, value in changes.items():
+        if value is None:
+            current.pop(key, None)
+        else:
+            current[key] = value
+    if current:
+        entry["budget"] = current
+    else:
+        entry.pop("budget", None)
+    entry["updated"] = time.time()
+    return _commit_attach(
+        ctx, entry,
+        lambda: tui.render_plain_notice(
+            _budget_description(entry, runstate.get(ctx.thread_id))
+            + "\n\nbudget overrides updated"),
+        f"thread {ctx.thread_id} budget overrides updated")
+
+
 def _delete(ctx, args):
     """/delete <n|ses_…> — permanently delete an opencode session."""
     lister = getattr(ctx.backend, "list_sessions", None) if ctx.backend else None
@@ -585,7 +681,7 @@ def _commit_attach(ctx, entry, render_fn, log_msg):
 
 
 _COMMANDS = {"status": _status, "sessions": _sessions, "open": _open,
-             "tail": _tail, "stop": _stop, "help": _help,
+             "tail": _tail, "stop": _stop, "help": _help, "budget": _budget,
              "opencode": _opencode, "oc": _opencode,
              "resume": _resume, "delete": _delete, "new": _new,
              "agents": _agents, "agent": _agents,

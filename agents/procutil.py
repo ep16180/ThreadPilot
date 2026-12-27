@@ -37,13 +37,14 @@ def kill_group(proc):
         pass
 
 
-def iter_stdout_lines(proc):
+def iter_stdout_lines(proc, stop_event=None):
     """Yield stdout lines without ever blocking past process exit.
 
     A plain `for line in proc.stdout` waits for pipe EOF, which never comes
     while a detached grandchild still holds the write end — wedging the
     daemon. select() with a timeout plus a poll() check bounds every wait,
-    and os.read() avoids the buffered-reader/select interaction.
+    and os.read() avoids the buffered-reader/select interaction. An optional
+    stop_event also ends iteration promptly when a budget cancels the run.
     """
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ)
@@ -51,11 +52,15 @@ def iter_stdout_lines(proc):
     exit_at = None
     try:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return
             if proc.poll() is not None and exit_at is None:
                 exit_at = time.monotonic()
             if exit_at is not None and time.monotonic() - exit_at > 2:
                 break  # direct child gone: don't follow detached writers forever
             if not sel.select(0.5):
+                if stop_event is not None and stop_event.is_set():
+                    return
                 if proc.poll() is not None:
                     break  # exited and no more output on the pipe
                 continue

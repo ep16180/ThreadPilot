@@ -256,8 +256,9 @@ def _consume_stream(proc, on_event=None, stop_event=None):
     Returns the final answer text (text parts after the last tool call),
     or None if the process failed before producing any answer text.
     Raises subprocess.TimeoutExpired on watchdog kill. When `stop_event`
-    is set, the process is terminated at the next event boundary and None
-    is returned (the caller renders a "stopped" summary).
+    is set (user stop or resource-budget cancellation), the process is
+    terminated at the next event boundary and "" is returned so the caller
+    can render the appropriate stopped/budget summary.
     """
     timed_out = threading.Event()
     finished = threading.Event()
@@ -281,7 +282,7 @@ def _consume_stream(proc, on_event=None, stop_event=None):
     error_text = []
     stopped = False
     try:
-        for line in procutil.iter_stdout_lines(proc):
+        for line in procutil.iter_stdout_lines(proc, stop_event=stop_event):
             if stop_event is not None and stop_event.is_set():
                 log.info("stop requested; terminating opencode")
                 stopped = True
@@ -331,6 +332,13 @@ def _consume_stream(proc, on_event=None, stop_event=None):
                 _emit(on_event, "error", error_text[-1])
     finally:
         finished.set()
+
+    # The stop event may have been set by the final event in the stream.
+    # Kill only a still-running leader; never signal a reused pid after exit.
+    if (stop_event is not None and stop_event.is_set() and not stopped
+            and proc.poll() is None):
+        stopped = True
+        procutil.kill_group(proc)
 
     rc = proc.wait()
     stderr_thread.join(timeout=5)

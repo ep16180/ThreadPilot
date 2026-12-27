@@ -1,33 +1,38 @@
-"""In-memory per-thread run state: event ring buffer, tool log, token totals.
+"""In-memory per-thread run state: events, tool log, usage and budgets.
 
-Powers the /status and /tail commands and the TUI-style digest emails.
-Volatile by design: state is rebuilt per run and a daemon restart loses it
-(the mailbox remains the source of truth). One RunState per thread, replaced
-when a new run begins on that thread.
+Powers /status, /tail, resource-budget enforcement and the TUI-style digest
+emails. Volatile by design: state is rebuilt per run and a daemon restart
+loses it (the mailbox remains the source of truth). One RunState per thread,
+replaced when a new run begins on that thread.
 """
+import math
 import threading
 import time
 from collections import deque
 
-from . import parse
+from . import budgets, parse
 
 MAX_EVENTS = 60          # ring buffer depth for /tail and digests
 MAX_TOOLS = 50           # tool log depth for the summary email
 
 
 class RunState:
-    def __init__(self, thread_id, subject, session_id, backend):
+    def __init__(self, thread_id, subject, session_id, backend, limits=None):
         self.thread_id = thread_id
         self.subject = subject
         self.session_id = session_id
         self.backend = backend
         self.started = time.time()
         self.last_activity = time.time()
-        self.status = "running"   # running | done | error | timeout | stopped
+        self.status = "running"   # running | done | error | timeout | stopped | budget_exceeded
         self.steps = 0
         self.tokens_in = 0
         self.tokens_out = 0
         self.cost = 0.0
+        self.tool_calls = 0       # uncapped count; tools list is display-capped
+        self.limits = budgets.normalize_limits(limits)
+        self.budget_reason = None
+        self.usage_invalid = False
         # per-step tok/s samples: "read" = input-token processing speed,
         # "write" = output-token generation speed (opencode step_finish events)
         self.rates_in = []
@@ -45,10 +50,10 @@ _lock = threading.RLock()
 _runs = {}
 
 
-def begin(thread_id, subject, session_id, backend):
+def begin(thread_id, subject, session_id, backend, limits=None):
     """Start (or restart) the run state for a thread; returns the RunState."""
     with _lock:
-        state = RunState(thread_id, subject, session_id, backend)
+        state = RunState(thread_id, subject, session_id, backend, limits=limits)
         _runs[thread_id] = state
         return state
 
@@ -85,6 +90,15 @@ def record(state, kind, payload):
     """
     if state is None:
         return
+    if kind == "step":
+        if not isinstance(payload, dict):
+            state.usage_invalid = True
+            payload = {}
+        elif (payload.get("tokens") is not None
+              and not isinstance(payload.get("tokens"), dict)):
+            state.usage_invalid = True
+            payload = dict(payload)
+            payload["tokens"] = {}
     now = time.time()
     try:
         with _lock:
@@ -92,6 +106,7 @@ def record(state, kind, payload):
                                  "line": _describe(kind, payload)})
             state.last_activity = now
             if kind == "tool":
+                state.tool_calls += 1
                 state.tools.append({
                     "name": str((payload or {}).get("name") or "tool"),
                     "input": (payload or {}).get("input"),
@@ -115,12 +130,17 @@ def record(state, kind, payload):
                         "t": now})
             elif kind == "step":
                 state.steps += 1
-                tokens = (payload or {}).get("tokens") or {}
+                tokens = payload.get("tokens") or {}
+                for key in ("input", "output"):
+                    if key in tokens and not _valid_usage_int(tokens[key]):
+                        state.usage_invalid = True
+                if "cost" in payload and not _valid_usage_float(payload["cost"]):
+                    state.usage_invalid = True
                 step_in = _as_int(tokens.get("input"))
                 step_out = _as_int(tokens.get("output"))
                 state.tokens_in += step_in
                 state.tokens_out += step_out
-                state.cost += _as_float((payload or {}).get("cost"))
+                state.cost += _as_float(payload.get("cost"))
                 # tok/s samples over this step's duration (event timestamps are
                 # epoch ms; fall back to wall-clock when absent)
                 t_ms = _as_float((payload or {}).get("t"))
@@ -132,9 +152,17 @@ def record(state, kind, payload):
                         state.rates_in.append(step_in / dur)
                     if step_out > 0:
                         state.rates_out.append(step_out / dur)
+            if state.limits and state.budget_reason is None:
+                reason = budgets.exceeded(state)
+                if reason:
+                    state.budget_reason = reason
+                    state.stop_requested.set()
     except Exception:
-        # run-state bookkeeping must never break an agent run
-        pass
+        # Bookkeeping must not silently disable a configured budget. If an
+        # unexpected accounting error occurs, fail closed for budgeted runs.
+        if state.limits and state.budget_reason is None:
+            state.budget_reason = "run-state accounting error; budget enforcement failed closed"
+            state.stop_requested.set()
 
 
 def _find_open(state, name):
@@ -144,10 +172,36 @@ def _find_open(state, name):
     return None
 
 
+def _valid_usage_int(value):
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if isinstance(value, float) and not value.is_integer():
+        return False
+    return number >= 0
+
+
+def _valid_usage_float(value):
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and number >= 0
+
+
 def _as_int(value):
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 

@@ -51,8 +51,13 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   `Agent/Waiting`, `Agent/Done`, `Agent/Error`) in its own mailbox, and every summary reply
   carries in-Gmail navigation buttons (`from:`-based searches + a prefilled "New task"
   compose link) that work in any mailbox. No external links, nothing installed.
-- **Reply commands** — `/status`, `/sessions`, `/open <n>`, `/tail [n]`, `/stop`, `/help`
+- **Reply commands** — `/status`, `/sessions`, `/open <n>`, `/tail [n]`, `/stop`, `/budget`, `/help`
   are answered locally by the daemon (no agent run, no quota).
+- **Resource budgets** — optional per-run cost, total-token, and tool-call caps
+  (`max_cost_per_run`, `max_tokens_per_run`, `max_tool_calls_per_run`). Threads can
+  set smaller overrides with `/budget`; global caps remain hard limits. Budget
+  exhaustion stops the backend at the next event boundary and emails a clear
+  `budget_exceeded` summary.
 - **Email approval gates** — two independent modes:
   - `agent_approval_mode: "strict"` (qwen backend) — dangerous agent tools
     (Bash/Write/Edit by default) pause and email you an approval request; reply YES/NO in
@@ -140,6 +145,9 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `opencode_timeout` | `null` | Seconds before a stuck opencode run is killed. Defaults to `qwen_timeout`. Note: the opencode *server-side* run can continue after the client is killed — only the CLI process is terminated. |
 | `opencode_auto_approve` | `true` | Pass `--auto` to opencode: auto-approve permissions not explicitly denied. See [Security](#security). |
 | `terminal_timeout` | `120` | Seconds a `/terminal`-mode command may run before the whole process group is killed. |
+| `max_cost_per_run` | `null` | Optional global hard cap on reported cost per agent run; `null` disables it. Thread `/budget` overrides cannot exceed this cap. |
+| `max_tokens_per_run` | `null` | Optional global hard cap on total input + output tokens per agent run; `null` disables it. |
+| `max_tool_calls_per_run` | `null` | Optional global hard cap on tool calls per agent run; `null` disables it. |
 | `command_token` | `null` | Optional shared secret: when set, every email must contain it in the subject or body (the `From:` header alone is spoofable). Messages without it are ignored. |
 | `log_file` | `null` | Optional additional log file (stderr is always logged). |
 | `progress_updates` | `"off"` | `"off"` \| `"tools"` \| `"all"` \| `"live"` — `tools`/`all` email batched TUI-style digests during a run; `live` emails every event individually. |
@@ -234,6 +242,7 @@ URL-scheme change.
 | `/open <n>` | details for session #n from `/sessions` |
 | `/tail [n]` | last n recorded events (default 10) |
 | `/stop` | request stop of the current run (opencode backend) |
+| `/budget` | view this thread's per-run limits; `/budget cost=5 tokens=100000 tools=20` sets overrides, `cost=off` clears one, `/budget reset` clears all |
 | `/opencode [n]` | list the opencode server's sessions (TUI + email), newest first |
 | `/resume <n\|id> [-s]` | attach this thread to an existing opencode session; `-s` auto-summarizes it right after (confirmation + summary replies) |
 | `/delete <n\|id>` | permanently delete an opencode session (and its child sessions); Gmail threads attached to it are detached |
@@ -339,6 +348,19 @@ executed** (fail-closed).
 Run state (`/status`, `/tail`, digests) is in-memory: rebuilt per run, lost on daemon
 restart — the mailbox stays the source of truth.
 
+**Resource budgets.** Global `max_cost_per_run`, `max_tokens_per_run`, and
+`max_tool_calls_per_run` values are optional hard caps for each agent run. A
+thread can set smaller overrides with `/budget`; the effective limit is the
+smaller of the global cap and the thread override. Token limits count input +
+output together, and tool accounting is not capped by the display's tool-log
+limit. Usage is recorded even when progress emails are off. Exceeding a limit
+sets the run's stop event and produces a `budget_exceeded` reply with actual
+usage. Limits are snapshotted when a run starts; `/budget` changes affect
+subsequent runs. Enforcement happens at backend event boundaries: a backend can
+overshoot reported usage before the next event, and tool side effects may
+already have occurred. These budgets are not a filesystem or network sandbox;
+use the approval/permission controls for action-level security.
+
 ## Versioning & updates
 
 Every build carries a version: the `VERSION` file at the repo root (bumped in each release
@@ -435,6 +457,10 @@ On Linux headless servers, user services survive logout if lingering is enabled:
 
 - **The allowlist is the only gate.** Anyone you list in `allowed_senders` can make your
   machine run an agent. List only yourself.
+- **Resource budgets limit runaway usage, not filesystem access.** Optional global
+  cost/token/tool caps can be tightened per thread with `/budget`; exceeding one stops
+  the backend at an event boundary and returns a `budget_exceeded` reply. They do not
+  replace approval gates, permission modes, or OS isolation.
 - **Terminal mode is the allowlisted sender's shell.** `/terminal` turns the thread into a
   remote console: the sender can run any command your user account can, with no AI filter
   in between — the same trust level as the agent backends' `--auto` defaults, reachable
@@ -591,11 +617,12 @@ email-agent/
 ├── loop.py            # thin orchestrator (poll → dispatch → reply)
 ├── core/              # generic email machinery — no agent knowledge
 │   ├── config.py      #   config.json loading, runtime paths, constants
+│   ├── budgets.py     #   resource-limit validation, caps, usage accounting
 │   ├── auth.py        #   one-time OAuth bootstrap → token.json
 │   ├── gmail.py       #   Gmail API: labels, fetch, in-thread send (plain+HTML+CID images), marking
 │   ├── parse.py       #   MIME parsing: body, attachments, quote stripping, commands
 │   ├── sanitize.py    #   allowlist HTML sanitizer + image validation helpers
-│   ├── runstate.py    #   in-memory per-thread run state (events, tools, tokens)
+│   ├── runstate.py    #   in-memory per-thread run state (events, tools, usage, budgets)
 │   ├── sessions.py    #   thread→session persistence (atomic writes, metadata)
 │   └── pending.py     #   generated-but-undelivered replies (retry store)
 ├── agents/            # agent-facing layer — one module per capability
@@ -606,7 +633,7 @@ email-agent/
 │   ├── md.py          #   Markdown → Gmail-safe HTML (+ email-html/email-image fences)
 │   ├── ui.py          #   Gmail-native UI: label board, in-Gmail navigation buttons
 │   ├── progress.py    #   batched progress digests during runs
-│   ├── commands.py    #   reply commands (/status /sessions /open /tail /stop /help)
+│   ├── commands.py    #   reply commands (/status /sessions /open /tail /stop /budget /help)
 │   ├── approval_gate.py  # PreToolUse hook: writes a request, waits for a decision
 │   └── approvals.py   #   bridges approval requests/decisions to the email thread
 ├── admin/             # local admin dashboard: panel.py + index.html + login.html + browser.svg

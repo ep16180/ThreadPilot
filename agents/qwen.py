@@ -43,12 +43,14 @@ def run_agent(prompt, session_id, resume, attachments=(), on_event=None,
               model=None):
     # title: qwen has no session-naming flag; accepted for interface parity.
     # agent/model: opencode session-mode overrides; qwen ignores them.
-    # stop_event: qwen runs are not interruptible mid-stream here — during an
-    # approval wait, /stop (or NO) blocks the tool call via the approval gate.
+    # stop_event: both backends terminate at an event boundary when a user
+    # stop or resource-budget cancellation requests it. During an approval
+    # wait, /stop (or NO) still blocks the tool call via the approval gate.
     if session_out is not None:
         session_out["session_id"] = session_id  # qwen retries reuse the id
+    kwargs = {"stop_event": stop_event} if stop_event is not None else {}
     return run_qwen(prompt, session_id, resume, attachments=attachments,
-                    on_event=on_event)
+                    on_event=on_event, **kwargs)
 
 
 # ---------- qwen subprocess ----------
@@ -88,12 +90,14 @@ def _drain_stderr(proc, chunks):
     return t
 
 
-def _consume_stream(proc, prompt, on_event=None):
+def _consume_stream(proc, prompt, on_event=None, stop_event=None):
     """Consume a running stream-json process.
 
     Returns the final result text, or None if the process failed before
     producing a result event (caller falls back to json mode).
-    Raises subprocess.TimeoutExpired on watchdog kill.
+    Raises subprocess.TimeoutExpired on watchdog kill. A stop_event (used by
+    resource-budget cancellation) kills the process group and returns "" so
+    the JSON fallback can never duplicate tool side-effects.
     """
     timed_out = threading.Event()
     finished = threading.Event()
@@ -119,9 +123,15 @@ def _consume_stream(proc, prompt, on_event=None):
         pass  # child died before reading stdin; handled via rc below
 
     result_text = None
+    stopped = False
+    usage_seen = False
     tool_names = {}  # tool_use id -> name, for matching tool_result blocks
     try:
-        for line in procutil.iter_stdout_lines(proc):
+        for line in procutil.iter_stdout_lines(proc, stop_event=stop_event):
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                procutil.kill_group(proc)
+                break
             line = line.strip()
             if not line:
                 continue
@@ -131,6 +141,10 @@ def _consume_stream(proc, prompt, on_event=None):
                 continue
             etype = ev.get("type")
             if etype == "assistant":
+                usage_payload = _usage_payload(ev)
+                if usage_payload is not None:
+                    _emit(on_event, "step", usage_payload)
+                    usage_seen = True
                 for block in (ev.get("message") or {}).get("content", []):
                     btype = block.get("type")
                     if btype == "text" and (block.get("text") or "").strip():
@@ -156,9 +170,19 @@ def _consume_stream(proc, prompt, on_event=None):
                                "exit": 1 if is_error else None,
                                "status": "error" if is_error else "completed"})
             elif etype == "result":
+                if not usage_seen:
+                    usage_payload = _usage_payload(ev)
+                    if usage_payload is not None:
+                        _emit(on_event, "step", usage_payload)
+                        usage_seen = True
                 result_text = ev.get("result") or ev.get("response")
     finally:
         finished.set()
+
+    if (stop_event is not None and stop_event.is_set() and not stopped
+            and proc.poll() is None):
+        stopped = True
+        procutil.kill_group(proc)
 
     rc = proc.wait()
     stderr_thread.join(timeout=5)
@@ -167,11 +191,66 @@ def _consume_stream(proc, prompt, on_event=None):
     # tool side-effects; a normal exit racing the watchdog (rc==0) is fine
     if timed_out.is_set() and rc != 0:
         raise subprocess.TimeoutExpired(proc.args, QWEN_TIMEOUT)
+    if stopped:
+        return ""
     if rc != 0:
         stderr_tail = "".join(stderr_chunks)[-2000:]
         log.warning("qwen stream exited rc=%s: %s", rc, stderr_tail)
         return None
     return result_text
+
+
+def _first_present(mapping, keys):
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _usage_payload(event):
+    """Normalize common Qwen stream/result usage shapes to a step event.
+
+    Qwen versions have used both message.usage and top-level usage objects,
+    with prompt/completion or input/output token names. If only a total is
+    reported, it is assigned to input so the run's total-token budget remains
+    correct; the footer may then show that total as input.
+    """
+    if not isinstance(event, dict):
+        return None
+    message = event.get("message")
+    message = message if isinstance(message, dict) else {}
+    usage = None
+    for container in (event, message):
+        candidate = container.get("usage")
+        if isinstance(candidate, dict):
+            usage = candidate
+            break
+    if usage is None and any(key in event for key in (
+            "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens",
+            "total_tokens")):
+        usage = event
+    if usage is None:
+        return None
+    input_tokens = _first_present(
+        usage, ("input_tokens", "prompt_tokens", "input", "prompt"))
+    output_tokens = _first_present(
+        usage, ("output_tokens", "completion_tokens", "output", "completion"))
+    total_tokens = _first_present(usage, ("total_tokens", "total"))
+    cost = _first_present(usage, ("cost", "total_cost"))
+    if cost is None:
+        cost = _first_present(event, ("cost", "total_cost"))
+    if (input_tokens is None and output_tokens is None
+            and total_tokens is None and cost is None):
+        return None
+    tokens = {}
+    if input_tokens is not None:
+        tokens["input"] = input_tokens
+    if output_tokens is not None:
+        tokens["output"] = output_tokens
+    if total_tokens is not None and input_tokens is None and output_tokens is None:
+        tokens["input"] = total_tokens
+        tokens["output"] = 0
+    return {"tokens": tokens, "cost": 0 if cost is None else cost}
 
 
 def _emit(on_event, kind, payload):
@@ -214,7 +293,8 @@ def _approval_env():
             "EMAIL_AGENT_APPROVAL_TIMEOUT": str(APPROVAL_TIMEOUT)}
 
 
-def run_qwen(prompt, session_id, resume, attachments=(), on_event=None):
+def run_qwen(prompt, session_id, resume, attachments=(), on_event=None,
+             stop_event=None):
     base = [QWEN_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--cwd", AGENT_CWD]
     if CFG.get("model"):
         base += ["-m", str(CFG["model"])]
@@ -231,9 +311,11 @@ def run_qwen(prompt, session_id, resume, attachments=(), on_event=None):
         base + ["--output-format", "stream-json"] + sid_args,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env=env, start_new_session=True)
-    text = _consume_stream(proc, prompt, on_event)
+    text = _consume_stream(proc, prompt, on_event, stop_event=stop_event)
     if text is not None:
         return text
+    if stop_event is not None and stop_event.is_set():
+        return ""  # cancelled before a result arrived; never start JSON fallback
     log.warning("stream-json produced no result; falling back to json format")
 
     args = base + ["--output-format", "json"] + sid_args
@@ -252,8 +334,14 @@ def run_qwen(prompt, session_id, resume, attachments=(), on_event=None):
     if proc.returncode != 0 and resume:
         log.warning("qwen --resume failed (rc=%s), starting fresh session", proc.returncode)
         return run_qwen(prompt, session_id, resume=False, attachments=attachments,
-                        on_event=on_event)
+                        on_event=on_event, stop_event=stop_event)
     if proc.returncode != 0:
         raise RuntimeError(f"qwen exited {proc.returncode}: {stderr[-2000:]}")
+    try:
+        fallback_usage = _usage_payload(json.loads(stdout))
+    except (json.JSONDecodeError, ValueError):
+        fallback_usage = None
+    if fallback_usage is not None:
+        _emit(on_event, "step", fallback_usage)
     return parse_qwen_output(stdout)
 
