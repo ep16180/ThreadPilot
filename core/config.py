@@ -176,8 +176,8 @@ def load_config(path=None):
         cfg["browser_max_screenshot_bytes"] = int(cfg["browser_max_screenshot_bytes"])
     except (TypeError, ValueError, OverflowError):
         raise SystemExit("config.json: browser_max_screenshot_bytes must be a number")
-    if not 1024 <= cfg["browser_max_screenshot_bytes"] <= 12 * 1024 * 1024:
-        raise SystemExit("config.json: browser_max_screenshot_bytes must be between 1 KiB and 12 MiB")
+    if not 1024 <= cfg["browser_max_screenshot_bytes"] <= 3 * 1024 * 1024:
+        raise SystemExit("config.json: browser_max_screenshot_bytes must be between 1 KiB and 3 MiB")
     hosts = cfg.get("browser_allowed_hosts") or []
     if not isinstance(hosts, list) or len(hosts) > 100:
         raise SystemExit("config.json: browser_allowed_hosts must be a list of at most 100 hosts")

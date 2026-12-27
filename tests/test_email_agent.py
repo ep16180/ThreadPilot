@@ -5447,6 +5447,14 @@ with tempfile.TemporaryDirectory() as _td_budget_cfg:
             check("config rejects zero token budget", False)
         except SystemExit:
             check("config rejects zero token budget", True)
+        _cfg_path.write_text(json.dumps({
+            "allowed_senders": [SENDER],
+            "browser_max_screenshot_bytes": 4 * 1024 * 1024}))
+        try:
+            core_config.load_config()
+            check("config rejects screenshot above inline-image limit", False)
+        except SystemExit:
+            check("config rejects screenshot above inline-image limit", True)
     finally:
         core_config.CONFIG_FILE = _orig_cfg_file
 

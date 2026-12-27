@@ -181,7 +181,7 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `browser_timeout_seconds` | `30` | Browser navigation/capture timeout, from 5 to 300 seconds. |
 | `browser_full_page` | `false` | Capture the full page instead of only the viewport. Large page dimensions and screenshot bytes are capped. |
 | `browser_artifact_dir` | `""` | Screenshot directory; defaults to `<agent_cwd>/.browser` and must be a dedicated subdirectory of `agent_cwd`. |
-| `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 12 MiB. |
+| `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 3 MiB, matching the inline-image validator. |
 
 ## Agent backends
 
