@@ -156,8 +156,9 @@ def main():
         log.info("workspace root pinned: %s", root_path)
     svc = gmail.make_service()
     labels = gmail.ensure_labels(svc)
-    log.info("email agent started: agent=%s version=v%s from=%s allowlist=%s cwd=%s poll=%ss",
-             backend.name, version.CURRENT_VERSION, config.FROM_ADDRESS or "(authenticated user)",
+    log.info("email agent started: agent=%s version=v%s auth=%s from=%s allowlist=%s cwd=%s poll=%ss",
+             backend.name, version.CURRENT_VERSION, config.AUTH_MODE,
+             config.FROM_ADDRESS or "(authenticated user)",
              sorted(config.ALLOWED_SENDERS), config.AGENT_CWD, config.POLL_SECONDS)
     if backend.name == "qwen" and config.PERMISSION_MODE == "bypass_permissions":
         log.warning("permission_mode=bypass_permissions: the agent can read and write "

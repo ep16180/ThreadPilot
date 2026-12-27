@@ -9,12 +9,13 @@ import os
 import sys
 from pathlib import Path
 
-from . import budgets
+from . import budgets, command_tokens
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_FILE = ROOT / "config.json"
 SESSIONS_FILE = ROOT / "sessions.json"
 PENDING_FILE = ROOT / "send_pending.json"
+AUTHORIZATIONS_FILE = ROOT / "authorizations.json"
 ATTACHMENT_DIR = ROOT / "attachments"
 APPROVALS_DIR = ROOT / "approvals"
 PROCESSED_LABEL = "QwenProcessed"
@@ -86,8 +87,10 @@ DEFAULTS = {
     "terminal_approval_timeout": 600,  # seconds a terminal command waits for approval
     "approval_tools": ["Bash", "Write", "Edit"],
     "approval_timeout": 600,     # seconds a tool call waits for an approval reply
-    "command_token": None,       # optional shared secret: every email must contain
-                                 # it in the subject or body (From: is spoofable)
+    "auth_mode": "off",          # off | shared | thread | strict
+    "command_token": None,       # shared mode secret; thread mode legacy enrollment key
+    "command_tokens": [],        # per-sender hashed 256-bit enrollment credentials
+    "command_auth_ttl_seconds": 30 * 24 * 3600,
     "email_images": True,        # attach agent-referenced images (```email-image
                                  # fences in the answer) to summary replies as
                                  # inline CID attachments; kill switch
@@ -154,6 +157,38 @@ def load_config(path=None):
             raise SystemExit(f"config.json: {key}: {exc}")
     if cfg.get("command_token") and len(str(cfg["command_token"]).strip()) < 8:
         raise SystemExit("config.json: command_token must be at least 8 characters")
+    auth_mode = str(cfg.get("auth_mode") or "off").strip().lower()
+    if auth_mode not in ("off", "shared", "thread", "strict"):
+        raise SystemExit("config.json: auth_mode must be off, shared, thread, or strict")
+    cfg["auth_mode"] = auth_mode
+    if auth_mode == "shared" and not str(cfg.get("command_token") or "").strip():
+        raise SystemExit("config.json: auth_mode=shared requires command_token")
+    try:
+        ttl = int(cfg["command_auth_ttl_seconds"])
+    except (TypeError, ValueError, OverflowError):
+        raise SystemExit("config.json: command_auth_ttl_seconds must be a number")
+    if not 3600 <= ttl <= 365 * 24 * 3600:
+        raise SystemExit(
+            "config.json: command_auth_ttl_seconds must be between 1 hour and 365 days")
+    cfg["command_auth_ttl_seconds"] = ttl
+    if auth_mode in ("thread", "strict"):
+        try:
+            records = command_tokens.load_records(
+                cfg, include_legacy=(auth_mode == "thread"))
+        except ValueError as exc:
+            raise SystemExit(f"config.json: {exc}")
+        if not records:
+            raise SystemExit(
+                "config.json: auth_mode=thread/strict requires at least one "
+                "command_tokens credential (or a legacy command_token in thread mode)")
+    if auth_mode == "strict":
+        if cfg.get("terminal_approval_mode") != "strict":
+            raise SystemExit(
+                "config.json: auth_mode=strict requires terminal_approval_mode=strict")
+        if (str(cfg.get("agent") or "").lower() == "qwen"
+                and cfg.get("agent_approval_mode") != "strict"):
+            raise SystemExit(
+                "config.json: auth_mode=strict requires agent_approval_mode=strict for qwen")
     # panel_url lands in email footers as an <a href> — only http(s) ever
     # passes (a javascript: URL there would be a stored-XSS vector in every
     # recipient's mail)
@@ -252,7 +287,12 @@ UI_DAEMON_ADDRESS = CFG.get("ui_daemon_address") or FROM_ADDRESS
 PROGRESS_BATCH_EVENTS = int(CFG["progress_batch_events"])
 PROGRESS_FLUSH_SECONDS = int(CFG["progress_flush_seconds"])
 SIGNATURE_SUFFIX = [str(s) for s in (CFG.get("signature_suffix") or []) if str(s).strip()]
+AUTH_MODE = CFG["auth_mode"]
 COMMAND_TOKEN = str(CFG.get("command_token") or "").strip()
+COMMAND_TOKEN_RECORDS = (
+    command_tokens.load_records(CFG, include_legacy=(AUTH_MODE == "thread"))
+    if AUTH_MODE in ("thread", "strict") else [])
+COMMAND_AUTH_TTL_SECONDS = int(CFG["command_auth_ttl_seconds"])
 UPDATE_CHECK = _as_bool(CFG["update_check"])
 UPDATE_CHECK_HOURS = int(CFG["update_check_hours"])
 UPDATE_REPO = str(CFG["update_repo"])

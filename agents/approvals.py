@@ -22,8 +22,9 @@ from email import message_from_bytes
 from email.utils import parseaddr
 from pathlib import Path
 
-from core import gmail, parse
-from core.config import (ALLOWED_SENDERS, COMMAND_TOKEN, PROCESSED_LABEL,
+from core import command_auth, gmail, parse
+from core.config import (ALLOWED_SENDERS, AUTH_MODE, COMMAND_AUTH_TTL_SECONDS,
+                         COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, PROCESSED_LABEL,
                          STATUS_LABELS, UI_LABELS)
 from core.fsutil import write_private
 
@@ -164,6 +165,14 @@ class ApprovalsManager:
         except Exception:
             log.exception("approvals: waiting-label update failed")
 
+    def _reject(self, msg_id, sender, subject, text):
+        try:
+            gmail.send_reply(self.svc, sender, subject, text, self.thread_id,
+                             self.in_reply_to, self.references)
+        except Exception:
+            log.exception("approvals: could not send rejection notice")
+        gmail.mark_message(self.svc, msg_id, self.labels[PROCESSED_LABEL])
+
     def _handle_replies(self):
         for msg_id in self._list_thread_msg_ids():
             if msg_id in self._seen_msg_ids:
@@ -172,7 +181,8 @@ class ApprovalsManager:
             try:
                 full = self.svc.users().messages().get(
                     userId="me", id=msg_id, format="raw").execute()
-                msg = message_from_bytes(base64.urlsafe_b64decode(full["raw"]))
+                raw = base64.urlsafe_b64decode(full["raw"])
+                msg = message_from_bytes(raw)
             except Exception:
                 log.exception("approvals: cannot fetch message %s", msg_id)
                 continue
@@ -181,14 +191,28 @@ class ApprovalsManager:
                 continue  # our own updates, or non-allowlisted noise
             text = parse.strip_quoted(parse.extract_body(msg)).strip()
             subject = " ".join(str(msg.get("Subject") or "").split())
-            # shared-secret gate: a decision only counts when the email also
-            # carries the configured command token (From: is spoofable)
-            if not parse.message_has_token(text, subject, COMMAND_TOKEN):
+            if AUTH_MODE == "strict":
+                dkim_ok, reason = command_auth.verify_dkim(raw, AUTH_MODE)
+                if not dkim_ok:
+                    log.warning("approvals: strict DKIM rejected %s: %s", msg_id, reason)
+                    self._reject(msg_id, sender, subject,
+                                 "email-agent: strict authentication requires a "
+                                 "valid DKIM signature on this email.")
+                    continue
+            authorization, _ = command_auth.authenticate(
+                msg, self.thread_id, sender, text, subject,
+                msg.get("Message-ID", "") or msg_id, AUTH_MODE,
+                COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, COMMAND_AUTH_TTL_SECONDS)
+            if authorization is None:
+                log.warning("approvals: message %s failed %s authentication",
+                            msg_id, AUTH_MODE)
+                self._reject(msg_id, sender, subject,
+                             "email-agent: sender authorization required for "
+                             "approval decisions. Include your enrollment token "
+                             "or use an active authorized thread reply.")
                 continue
-            if COMMAND_TOKEN:
-                # the secret authenticates the sender only: strip it so the
-                # decision word is order-independent ("YES tok" / "tok YES")
-                text = text.replace(COMMAND_TOKEN, "").strip()
+            text, _ = command_auth.strip_credentials(
+                text, subject, AUTH_MODE, COMMAND_TOKEN, COMMAND_TOKEN_RECORDS)
             word = text.split()[0].lower().strip(".,!:") if text else ""
             # a "/"-prefixed word is a command: /yes /no /stop still count as
             # decisions, but /status etc. fall through to the main loop
@@ -203,6 +227,17 @@ class ApprovalsManager:
             rid = self._oldest_pending()
             if rid is None:
                 log.warning("approval reply %r but no pending request", word)
+                continue
+            try:
+                request = json.loads((self.dir / f"{rid}.json").read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            required_scope = ("terminal" if request.get("tool_name") == "terminal"
+                              else "agent")
+            if not command_auth.has_scope(authorization, required_scope):
+                self._reject(msg_id, sender, subject,
+                             f"email-agent: sender authorization does not include "
+                             f"the required '{required_scope}' scope.")
                 continue
             write_private(self.dir / f"{rid}.decision", decision)
             gmail.mark_message(self.svc, msg_id, self.labels[PROCESSED_LABEL])

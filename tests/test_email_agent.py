@@ -39,6 +39,11 @@ dispatch.ALLOWED_SENDERS = {SENDER}
 core_gmail.ALLOWED_SENDERS = {SENDER}
 core_gmail.FROM_ADDRESS = FROM_ADDR
 agent_approvals.ALLOWED_SENDERS = {SENDER}
+# Hermetic auth fixtures: never inherit the developer's real auth_mode.
+core_config.AUTH_MODE = "off"
+dispatch.AUTH_MODE = "off"
+agent_approvals.AUTH_MODE = "off"
+core_gmail.AUTH_MODE = "off"
 
 PASS, FAIL = 0, 0
 def check(name, cond, detail=""):
@@ -3589,8 +3594,10 @@ with tempfile.TemporaryDirectory() as tdS:
         dispatch.handle_message(svcS, {"id": mid}, LABELS, ts,
                                 backend or TermBackend)
         return list(sec_sends), svcS
+    orig_auth_sec = dispatch.AUTH_MODE
     try:
         # command_token: messages without the secret get a notice, no agent run
+        dispatch.AUTH_MODE = "shared"
         dispatch.COMMAND_TOKEN = "sekret-token"
         tsK = {}
         TermBackend.RAN = []
@@ -3628,6 +3635,7 @@ with tempfile.TemporaryDirectory() as tdS:
               and all("sekret-token" not in b for _, b in r),
               f"exists={markerT.exists()} sends={len(r)} "
               f"token_in={[('sekret-token' in b) for _, b in r]}")
+        dispatch.AUTH_MODE = "off"
         dispatch.COMMAND_TOKEN = orig_tok_s
         # unhandled processing error -> FAILED label (never re-run forever)
         orig_deliver = dispatch._deliver_reply
@@ -3687,6 +3695,9 @@ with tempfile.TemporaryDirectory() as tdS:
         run_sec_cmd("/terminal", "t-N", tsN)
         orig_tok_y = dispatch.COMMAND_TOKEN
         orig_ap_tok_y = agent_approvals.COMMAND_TOKEN
+        orig_auth_y = (dispatch.AUTH_MODE, agent_approvals.AUTH_MODE)
+        dispatch.AUTH_MODE = "shared"
+        agent_approvals.AUTH_MODE = "shared"
         dispatch.COMMAND_TOKEN = "tok123"
         agent_approvals.COMMAND_TOKEN = "tok123"
         orig_term_mode_y = dispatch.TERMINAL_APPROVAL_MODE
@@ -3737,6 +3748,7 @@ with tempfile.TemporaryDirectory() as tdS:
             dispatch.TERMINAL_APPROVAL_TIMEOUT = orig_term_to_y
             dispatch.COMMAND_TOKEN = orig_tok_y
             agent_approvals.COMMAND_TOKEN = orig_ap_tok_y
+            dispatch.AUTH_MODE, agent_approvals.AUTH_MODE = orig_auth_y
         # agent Bash approval emails show the full command; other tools get
         # an explicit truncation marker; malformed inputs don't crash
         with tempfile.TemporaryDirectory() as tdB:
@@ -3862,6 +3874,7 @@ with tempfile.TemporaryDirectory() as tdS:
 core_gmail.send_reply = orig_send_sec
 dispatch.PROGRESS_UPDATES, dispatch.APPROVAL_MODE = orig_prog_s, orig_ap_s
 dispatch.COMMAND_TOKEN = orig_tok_s
+dispatch.AUTH_MODE = orig_auth_sec
 dispatch.TERMINAL_APPROVAL_MODE = orig_term_mode_s
 tui_mod.MODE_LABEL = orig_label_s
 
@@ -6109,6 +6122,99 @@ finally:
     core_sessions.SESSIONS_FILE = _orig_browse_sessions
     for _key, _value in _browse_originals.items():
         setattr(dispatch, _key, _value)
+
+# ---------- auth modes: thread enrollment + strict DKIM ----------
+print("[auth modes]")
+from core import authorizations as _auth_mod, command_tokens as _tokens_mod
+
+_token = _tokens_mod.generate_token()
+_records = [{
+    "id": "tk-auth-test", "sender": SENDER,
+    "token_sha256": _tokens_mod.hash_secret(_token),
+    "scopes": list(_tokens_mod.SCOPES), "created_at": 0,
+    "expires_at": None, "revoked_at": None,
+}]
+with tempfile.TemporaryDirectory() as _td_auth:
+    _orig_auth = {
+        "auth_file": _auth_mod.AUTH_FILE,
+        "pending": core_pending.PENDING_FILE,
+        "sessions": core_sessions.SESSIONS_FILE,
+        "dispatch_mode": dispatch.AUTH_MODE,
+        "dispatch_token": dispatch.COMMAND_TOKEN,
+        "dispatch_records": dispatch.COMMAND_TOKEN_RECORDS,
+        "dispatch_ttl": dispatch.COMMAND_AUTH_TTL_SECONDS,
+        "gmail_mode": core_gmail.AUTH_MODE,
+        "gmail_records": core_gmail.COMMAND_TOKEN_RECORDS,
+        "progress": dispatch.PROGRESS_UPDATES,
+        "approval": dispatch.APPROVAL_MODE,
+        "terminal_approval": dispatch.TERMINAL_APPROVAL_MODE,
+        "ran": TermBackend.RAN,
+    }
+    try:
+        _auth_mod.AUTH_FILE = Path(_td_auth) / "authorizations.json"
+        core_pending.PENDING_FILE = Path(_td_auth) / "pending.json"
+        core_sessions.SESSIONS_FILE = Path(_td_auth) / "sessions.json"
+        dispatch.AUTH_MODE = "thread"
+        dispatch.COMMAND_TOKEN = ""
+        dispatch.COMMAND_TOKEN_RECORDS = _records
+        dispatch.COMMAND_AUTH_TTL_SECONDS = 3600
+        core_gmail.AUTH_MODE = "thread"
+        core_gmail.COMMAND_TOKEN_RECORDS = _records
+        dispatch.PROGRESS_UPDATES = "off"
+        dispatch.APPROVAL_MODE = "off"
+        dispatch.TERMINAL_APPROVAL_MODE = "off"
+        TermBackend.RAN = []
+        _ts = {}
+        _svc = FakeSvcCmd()
+        _svc.u.msgs.raws["auth1"] = cmd_msg_raw("do task " + _token)
+        _svc.u.msgs.threads["auth1"] = "t-auth"
+        dispatch.handle_message(_svc, {"id": "auth1"}, LABELS, _ts, TermBackend)
+        check("thread enrollment runs agent without key in prompt",
+              len(TermBackend.RAN) == 1 and _token not in TermBackend.RAN[-1]["prompt"])
+        _sent = message_from_bytes(base64.urlsafe_b64decode(
+            _svc.u.msgs.sent[-1]["raw"]))
+        _cap_id = _sent["Message-ID"]
+        check("thread reply carries capability", str(_cap_id).startswith("<ea-"))
+
+        _next = EmailMessage()
+        _next["From"] = SENDER
+        _next["Subject"] = "next"
+        _next["Message-ID"] = "<next-auth@example.com>"
+        _next["In-Reply-To"] = _cap_id
+        _next.set_content("next task")
+        _svc.u.msgs.raws["auth2"] = base64.urlsafe_b64encode(
+            _next.as_bytes()).decode()
+        _svc.u.msgs.threads["auth2"] = "t-auth"
+        dispatch.handle_message(_svc, {"id": "auth2"}, LABELS, _ts, TermBackend)
+        check("thread capability avoids repeated key", len(TermBackend.RAN) == 2)
+
+        dispatch.AUTH_MODE = "strict"
+        _orig_verify = dispatch.command_auth.verify_dkim
+        dispatch.command_auth.verify_dkim = lambda raw, mode: (False, "invalid")
+        try:
+            _svc.u.msgs.raws["auth3"] = cmd_msg_raw("should not run")
+            _svc.u.msgs.threads["auth3"] = "t-auth-strict"
+            dispatch.handle_message(_svc, {"id": "auth3"}, LABELS, {}, TermBackend)
+            check("strict DKIM failure blocks agent", len(TermBackend.RAN) == 2)
+            check("strict DKIM failure notice", any(
+                b"DKIM" in base64.urlsafe_b64decode(item["raw"])
+                for item in _svc.u.msgs.sent))
+        finally:
+            dispatch.command_auth.verify_dkim = _orig_verify
+    finally:
+        _auth_mod.AUTH_FILE = _orig_auth["auth_file"]
+        core_pending.PENDING_FILE = _orig_auth["pending"]
+        core_sessions.SESSIONS_FILE = _orig_auth["sessions"]
+        dispatch.AUTH_MODE = _orig_auth["dispatch_mode"]
+        dispatch.COMMAND_TOKEN = _orig_auth["dispatch_token"]
+        dispatch.COMMAND_TOKEN_RECORDS = _orig_auth["dispatch_records"]
+        dispatch.COMMAND_AUTH_TTL_SECONDS = _orig_auth["dispatch_ttl"]
+        core_gmail.AUTH_MODE = _orig_auth["gmail_mode"]
+        core_gmail.COMMAND_TOKEN_RECORDS = _orig_auth["gmail_records"]
+        dispatch.PROGRESS_UPDATES = _orig_auth["progress"]
+        dispatch.APPROVAL_MODE = _orig_auth["approval"]
+        dispatch.TERMINAL_APPROVAL_MODE = _orig_auth["terminal_approval"]
+        TermBackend.RAN = _orig_auth["ran"]
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

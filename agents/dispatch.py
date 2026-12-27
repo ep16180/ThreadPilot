@@ -58,14 +58,16 @@ from email.utils import parseaddr
 from agents import browser as browser_mod
 from agents import commands, md, progress, terminal, tui, ui
 from agents.approvals import ApprovalsManager
-from core import budgets, gmail, parse, pending, runstate, sanitize, sessions, version
+from core import (budgets, command_auth, gmail, parse, pending, runstate,
+                  sanitize, sessions, version)
 from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          AGENT_ENABLED, APPROVAL_TIMEOUT, APPROVALS_DIR,
-                         ATTACHMENT_DIR, BROWSER_ALLOW_LOCAL,
+                         ATTACHMENT_DIR, AUTH_MODE, BROWSER_ALLOW_LOCAL,
                          BROWSER_ALLOWED_HOSTS, BROWSER_ARTIFACT_DIR,
                          BROWSER_ENABLED, BROWSER_FULL_PAGE,
                          BROWSER_MAX_SCREENSHOT_BYTES, BROWSER_TIMEOUT,
-                         BROWSER_WORKSPACE_ROOT, COMMAND_TOKEN, EMAIL_IMAGES,
+                         BROWSER_WORKSPACE_ROOT, COMMAND_AUTH_TTL_SECONDS,
+                         COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, EMAIL_IMAGES,
                          FAILED_LABEL, FROM_ADDRESS, MAX_SEND_ATTEMPTS,
                          PANEL_URL, PROCESSED_LABEL, PROGRESS_UPDATES,
                          PROGRESS_BATCH_EVENTS, PROGRESS_FLUSH_SECONDS,
@@ -596,7 +598,8 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
     try:
         full = svc.users().messages().get(
             userId="me", id=msg_id, format="raw").execute()
-        msg = message_from_bytes(base64.urlsafe_b64decode(full["raw"]))
+        raw = base64.urlsafe_b64decode(full["raw"])
+        msg = message_from_bytes(raw)
     except Exception as exc:
         raise _RetryLater(str(exc))
 
@@ -606,8 +609,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
         gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
         return
     if FROM_ADDRESS and sender_addr == FROM_ADDRESS.lower():
-        # the daemon's own replies must never be processed as commands: with
-        # a token configured they would otherwise trigger notice loops
+        # the daemon's own replies must never be processed as commands
         log.info("skipping own message %s", msg_id)
         gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
         return
@@ -618,29 +620,56 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
     msg_id_header = msg.get("Message-ID", "")
     references = msg.get("References", "")
     thread_id = full["threadId"]
-    # shared-secret gate (config: command_token): the From: header is
-    # spoofable, so when a token is configured every email must carry it
-    if not parse.message_has_token(body, subject, COMMAND_TOKEN):
-        log.warning("message %s from %s lacks the configured command token; "
-                    "ignored", msg_id, sender_addr)
-        # tell the sender what is missing instead of silently consuming it
-        try:
-            gmail.send_reply(
-                svc, sender_addr, subject,
+
+    if AUTH_MODE == "strict":
+        dkim_ok, dkim_reason = command_auth.verify_dkim(raw, AUTH_MODE)
+        if not dkim_ok:
+            log.warning("strict auth rejected message %s: %s", msg_id, dkim_reason)
+            try:
+                gmail.send_reply(
+                    svc, sender_addr, subject,
+                    "email-agent: strict authentication requires a valid DKIM "
+                    "signature on this email. The message was not processed.",
+                    thread_id, msg_id_header, references)
+            except Exception:
+                log.exception("could not send DKIM failure notice for %s", msg_id)
+            gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
+            return
+
+    authorization, _ = command_auth.authenticate(
+        msg, thread_id, sender_addr, body, subject, msg_id_header or msg_id,
+        AUTH_MODE, COMMAND_TOKEN, COMMAND_TOKEN_RECORDS,
+        COMMAND_AUTH_TTL_SECONDS)
+    if authorization is None:
+        log.warning("message %s from %s failed %s authentication; ignored",
+                    msg_id, sender_addr, AUTH_MODE)
+        if AUTH_MODE == "shared":
+            notice = (
                 "email-agent: this message was ignored because it does not "
                 "contain the configured command_token. Add the token to the "
-                "subject or body and resend.",
-                thread_id, msg_id_header, references)
+                "subject or body and resend.")
+        else:
+            notice = (
+                "email-agent: sender authorization required. Include your "
+                "enrollment command token in this message to start a thread, "
+                "or reply in an active authorized thread.")
+        try:
+            gmail.send_reply(svc, sender_addr, subject, notice,
+                             thread_id, msg_id_header, references)
         except Exception:
-            log.exception("could not send command_token notice for %s", msg_id)
+            log.exception("could not send authentication notice for %s", msg_id)
         gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
         return
-    if COMMAND_TOKEN:
-        # the secret authenticates the sender only: keep it out of agent
-        # prompts, terminal commands, session titles and logs
-        body = body.replace(COMMAND_TOKEN, "")
-        subject = subject.replace(COMMAND_TOKEN, "").strip() or "(no subject)"
-    log.info("handling %r from %s (thread %s)", subject, sender_addr, thread_id)
+    body, subject = command_auth.strip_credentials(
+        body, subject, AUTH_MODE, COMMAND_TOKEN, COMMAND_TOKEN_RECORDS)
+    log.info("handling %r from %s (thread %s, auth %s)",
+             subject, sender_addr, thread_id, AUTH_MODE)
+
+    def _deny_scope(scope):
+        plain, html_body = tui.render_plain_notice(
+            f"sender authorization does not include the required '{scope}' scope")
+        _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
+                       msg_id_header, references, plain, html_body, pending_store)
 
     # Reply commands (/status, /sessions, ...) are answered locally. A
     # leading /command line CHAINS with the text below it: every command line
@@ -670,6 +699,16 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             if (info.get("terminal") and info.get("terminal_bare")
                     and cmd not in ("terminal", "stop")):
                 break  # bare mode: not a control command — the rest is shell input
+            if cmd == "browse":
+                required_scope = "browse"
+            elif cmd == "terminal":
+                required_scope = "terminal"
+            elif info.get("terminal") and cmd in ("status", "stop", "new", "tail", "help"):
+                required_scope = "terminal"
+            else:
+                required_scope = "agent"
+            if not command_auth.has_scope(authorization, required_scope):
+                return _deny_scope(required_scope)
             if cmd == "browse":
                 _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
                             msg_id_header, references, cmd_args,
@@ -701,6 +740,8 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
 
     info = sessions.session_info(thread_sessions.get(thread_id))
     if info.get("terminal") and not implicit_agent:
+        if not command_auth.has_scope(authorization, "terminal"):
+            return _deny_scope("terminal")
         if not TERMINAL_ENABLED:
             # kill switch: a thread flagged for terminal mode must never
             # execute shell commands while terminal_enabled is false
@@ -716,6 +757,9 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                       msg_id_header, references, thread_sessions, body,
                       pending_store)
         return
+
+    if not command_auth.has_scope(authorization, "agent"):
+        return _deny_scope("agent")
 
     if not AGENT_ENABLED:
         # kill switch: reply commands above still worked locally, but no

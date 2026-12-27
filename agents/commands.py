@@ -16,7 +16,7 @@ import time
 import uuid
 
 from agents import terminal, tui, ui
-from core import budgets, gmail, runstate, sessions
+from core import authorizations, budgets, gmail, runstate, sessions
 from core.config import TERMINAL_ENABLED
 
 log = logging.getLogger("email-agent")
@@ -631,6 +631,11 @@ def _delete(ctx, args):
         result = tui.render_delete(target, len(affected))
         if affected:
             sessions.save_sessions(ctx.thread_sessions)
+            for tid in affected:
+                try:
+                    authorizations.revoke_thread(tid)
+                except Exception:
+                    log.exception("could not revoke thread capability %s", tid)
     except Exception:
         for tid, value in prev.items():
             if value is not None:
@@ -657,9 +662,14 @@ def _new(ctx, args):
     entry["status"] = "new"
     entry["updated"] = time.time()
     _listing_cache.pop(ctx.thread_id, None)  # snapshot is stale after detaching
-    return _commit_attach(
+    result = _commit_attach(
         ctx, entry, lambda: tui.render_new(old, fresh),
         f"thread {ctx.thread_id} detached: {old} -> {fresh}")
+    try:
+        authorizations.revoke_thread(ctx.thread_id)
+    except Exception:
+        log.exception("could not revoke thread capability %s", ctx.thread_id)
+    return result
 
 
 def _commit_attach(ctx, entry, render_fn, log_msg):

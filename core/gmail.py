@@ -13,11 +13,12 @@ from email.mime.base import MIMEBase
 from email.utils import formatdate, make_msgid
 from googleapiclient.discovery import build
 
-from . import sanitize
+from . import authorizations, sanitize
 from .auth import get_credentials
-from .config import (ALLOWED_SENDERS, AGENT_CWD, FAILED_LABEL, FROM_ADDRESS,
-                     LABEL_COLORS, MAX_MESSAGES_PER_PASS, PROCESSED_LABEL,
-                     SESSION_LABEL, STATUS_LABELS, UI_LABELS)
+from .config import (ALLOWED_SENDERS, AGENT_CWD, AUTH_MODE, COMMAND_TOKEN_RECORDS,
+                     FAILED_LABEL, FROM_ADDRESS, LABEL_COLORS,
+                     MAX_MESSAGES_PER_PASS, PROCESSED_LABEL, SESSION_LABEL,
+                     STATUS_LABELS, UI_LABELS)
 from .sanitize import magic_image_mime
 
 log = logging.getLogger("email-agent")
@@ -424,7 +425,12 @@ def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
         reply["From"] = FROM_ADDRESS
     reply["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
     reply["Date"] = formatdate(localtime=True)
-    reply["Message-ID"] = make_msgid()
+    capability = None
+    if AUTH_MODE in ("thread", "strict"):
+        capability = authorizations.capability_for_thread(
+            thread_id, COMMAND_TOKEN_RECORDS)
+    reply["Message-ID"] = (authorizations.message_id(capability) if capability
+                           else make_msgid())
     if in_reply_to:
         reply["In-Reply-To"] = in_reply_to
     refs = (references + " " + in_reply_to).strip() if in_reply_to else references

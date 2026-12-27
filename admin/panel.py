@@ -111,7 +111,10 @@ DEFAULTS = {
     "terminal_approval_timeout": 600,
     "approval_tools": ["Bash", "Write", "Edit"],
     "approval_timeout": 600,
+    "auth_mode": "off",
     "command_token": None,
+    "command_tokens": [],
+    "command_auth_ttl_seconds": 30 * 24 * 3600,
     "panel_password": None,    # admin-panel login password (used by the panel
                                # only; the daemon ignores this key)
     "email_images": True,      # daemon: attach validated ```email-image refs
@@ -122,7 +125,7 @@ DEFAULTS = {
 # Keys whose values are secrets: the API never returns them raw. The UI gets
 # a redacted text placeholder instead (see redact_secret). Extend this tuple
 # to redact more keys.
-SECRET_KEYS = ("command_token", "panel_password")
+SECRET_KEYS = ("command_token", "command_tokens", "panel_password")
 
 
 def redact_secret(value):

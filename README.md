@@ -155,7 +155,10 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `max_cost_per_run` | `null` | Optional global hard cap on reported cost per agent run; `null` disables it. Thread `/budget` overrides cannot exceed this cap. |
 | `max_tokens_per_run` | `null` | Optional global hard cap on total input + output tokens per agent run; `null` disables it. |
 | `max_tool_calls_per_run` | `null` | Optional global hard cap on tool calls per agent run; `null` disables it. |
-| `command_token` | `null` | Optional shared secret: when set, every email must contain it in the subject or body (the `From:` header alone is spoofable). Messages without it are ignored. |
+| `auth_mode` | `"off"` | `"off"` \| `"shared"` \| `"thread"` \| `"strict"` — selects no credential, per-message shared secret, per-thread capabilities, or DKIM strict authentication. |
+| `command_tokens` | `[]` | Per-sender hashed 256-bit enrollment credentials with `agent`, `terminal`, and `browse` scopes. Used by `thread` and `strict` modes. |
+| `command_auth_ttl_seconds` | `2592000` | Per-thread capability lifetime in thread/strict modes (default 30 days; 1 hour to 365 days). |
+| `command_token` | `null` | Shared-mode secret required in every email. In thread mode it can also serve as a legacy enrollment key. |
 | `log_file` | `null` | Optional additional log file (stderr is always logged). |
 | `progress_updates` | `"off"` | `"off"` \| `"tools"` \| `"all"` \| `"live"` — `tools`/`all` email batched TUI-style digests during a run; `live` emails every event individually. |
 | `progress_batch_events` | `5` | Digest flush threshold: buffered events. |
@@ -201,6 +204,33 @@ python3 -m core.command_token show
 Use `generate --print` to print a newly generated token once. The config file is written
 with mode `0600`. Restart the daemon after rotating the token; every email must then
 include it in the subject or body.
+
+### Authentication modes
+
+Set `auth_mode` in `config.json` to choose the security level:
+
+- `off`: allowlist only; no command credential is required.
+- `shared`: require the shared `command_token` in every email.
+- `thread`: enroll once with a per-sender key, then use automatic per-thread capabilities.
+  If `command_tokens` is empty, the legacy shared `command_token` can be the enrollment key.
+- `strict`: use scoped per-sender credentials and per-thread capabilities, but also require
+  a valid DKIM signature on every message. Strict mode requires
+  `terminal_approval_mode: "strict"` and, for Qwen, `agent_approval_mode: "strict"`.
+
+Thread and strict modes enforce the `agent`, `terminal`, and `browse` scopes. Per-sender
+keys are generated with 256 bits of randomness and stored only as SHA-256 hashes:
+
+```sh
+python3 -m core.command_tokens generate --sender you@example.com --scopes agent,terminal,browse
+python3 -m core.command_tokens list
+python3 -m core.command_tokens rotate --id tk-your-id
+python3 -m core.command_tokens revoke --id tk-your-id
+```
+
+The enrollment key is printed once; save it securely. Restart the daemon after generating,
+rotating, or revoking credentials. Capabilities travel in ordinary email headers and are
+not cryptographic signatures. Strict mode adds DKIM verification; for stronger sender
+identity, use a signed non-email command channel as well.
 
 ## Agent backends
 
@@ -558,14 +588,13 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   first (fail-closed on timeout). Terminal output capture is bounded in memory
   (head+tail, 64 KB kept); a command can still detach children with `setsid`, which
   escape the timeout's process-group kill.
-- **Optional shared secret against From-spoofing.** The allowlist trusts the `From:`
-  header, which Gmail returns verbatim (and the poll query's `in:anywhere` includes
-  Spam). Set `command_token` in `config.json` and every email must contain that secret
-  in its subject or body — messages without it are ignored after a notice explaining
-  what is missing (commands, agent prompts, terminal commands, and approval decisions
-  alike). The token is removed from the message before it reaches the agent, terminal
-  commands, or logs; put it in the **subject** for HTML-only emails (which have no
-  readable body).
+- **Authentication against From-spoofing.** The allowlist trusts the `From:` header,
+  which Gmail returns verbatim (and the poll query's `in:anywhere` includes Spam).
+  Choose `auth_mode` as documented above. In `shared` mode every email must contain the
+  shared secret; in `thread` mode one enrollment key creates an automatic thread
+  capability; in `strict` mode DKIM is also required. Credentials are removed before
+  they reach the agent, terminal commands, or logs. Put a required token in the
+  **subject** for HTML-only emails (which have no readable body).
 - **Write isolation is a deliberate choice.** With qwen's default `bypass_permissions` — or
   opencode's default `opencode_auto_approve: true` (`--auto`) — the agent can do anything
   your user account can; `agent_cwd` is a convention, **not a sandbox** (the daemon logs a

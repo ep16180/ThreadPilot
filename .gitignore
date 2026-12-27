@@ -6,6 +6,8 @@ sessions.json
 sessions.json.tmp
 send_pending.json
 send_pending.json.tmp
+authorizations.json
+authorizations.json.tmp
 approvals/
 approval_settings.json
 com.user.email-agent.plist
