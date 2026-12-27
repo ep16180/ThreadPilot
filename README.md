@@ -242,7 +242,7 @@ URL-scheme change.
 | `/open <n>` | details for session #n from `/sessions` |
 | `/tail [n]` | last n recorded events (default 10) |
 | `/stop` | request stop of the current run (opencode backend) |
-| `/budget` | view this thread's per-run limits; `/budget cost=5 tokens=100000 tools=20` sets overrides, `cost=off` clears one, `/budget reset` clears all |
+| `/budget` | view this thread's per-run limits; `/budget cost=5 tokens=100000 tools=20` sets overrides, `cost=off` clears one, `/budget reset` clears all; `/budget inf` or `/budget -1` clears the thread tool cap |
 | `/opencode [n]` | list the opencode server's sessions (TUI + email), newest first |
 | `/resume <n\|id> [-s]` | attach this thread to an existing opencode session; `-s` auto-summarizes it right after (confirmation + summary replies) |
 | `/delete <n\|id>` | permanently delete an opencode session (and its child sessions); Gmail threads attached to it are detached |
@@ -356,7 +356,10 @@ output together, and tool accounting is not capped by the display's tool-log
 limit. Usage is recorded even when progress emails are off. Exceeding a limit
 sets the run's stop event and produces a `budget_exceeded` reply with actual
 usage. Limits are snapshotted when a run starts; `/budget` changes affect
-subsequent runs. Enforcement happens at backend event boundaries: a backend can
+subsequent runs. Use `/budget inf` or `/budget -1` (also `/budget tools=inf` or
+`/budget tools=-1`) to clear the thread's tool-call override. Tool use is then
+unlimited unless a global hard cap is configured; global caps cannot be raised
+by a thread. Enforcement happens at backend event boundaries: a backend can
 overshoot reported usage before the next event, and tool side effects may
 already have occurred. These budgets are not a filesystem or network sandbox;
 use the approval/permission controls for action-level security.

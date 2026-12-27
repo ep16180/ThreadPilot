@@ -494,6 +494,7 @@ def _budget_description(info, state=None):
         "",
         "set: /budget cost=5 tokens=100000 tools=20",
         "clear one: /budget cost=off",
+        "unlimited tools: /budget inf (or /budget -1)",
         "clear all: /budget reset",
         "limits are snapshotted at run start; changes apply to the next run.",
         "global hard caps cannot be raised by a thread.",
@@ -507,6 +508,10 @@ def _budget(ctx, args):
         info = sessions.session_info(ctx.thread_sessions.get(ctx.thread_id))
         return tui.render_plain_notice(
             _budget_description(info, runstate.get(ctx.thread_id)))
+    if len(args) == 1 and args[0].strip().lower() in ("inf", "-1"):
+        # Shorthand for removing this thread's tool-call cap. Global hard caps
+        # still apply; with no global cap, tool use is unlimited.
+        args = ["tools=off"]
     if len(args) == 1 and args[0].lower() == "reset":
         entry = _pref_entry(ctx)
         if not entry.get("budget"):
@@ -526,14 +531,15 @@ def _budget(ctx, args):
     for arg in args:
         if "=" not in arg:
             return tui.render_plain_notice(
-                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
+                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset | /budget inf|-1")
         key, value = arg.split("=", 1)
         key = key.strip().lower()
         value = value.strip()
         if key not in budgets.LIMIT_NAMES:
             return tui.render_plain_notice(
-                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
-        if value.lower() in ("off", "none", "clear"):
+                "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset | /budget inf|-1")
+        if value.lower() in ("off", "none", "clear") or (
+                key == "tools" and value.lower() in ("inf", "-1")):
             changes[key] = None
             continue
         try:
@@ -542,7 +548,7 @@ def _budget(ctx, args):
             return tui.render_plain_notice(str(exc))
     if not changes:
         return tui.render_plain_notice(
-            "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset")
+            "usage: /budget [cost=N] [tokens=N] [tools=N] | /budget reset | /budget inf|-1")
 
     entry = _pref_entry(ctx)
     current = dict(entry.get("budget")) if isinstance(entry.get("budget"), dict) else {}

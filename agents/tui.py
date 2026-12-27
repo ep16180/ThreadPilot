@@ -451,6 +451,7 @@ def render_help(unknown=None):
         "/tail [n]         last n recorded events (default 10)",
         "/stop             request stop (between runs; immediate during approvals)",
         "/budget           view/set this thread's per-run cost/token/tool limits",
+        "/budget inf|-1    unlimited tool use (global caps still apply)",
         "/opencode [n]     list opencode server sessions (TUI + email), newest first",
         "/resume <n|id> [-s]  attach to an existing session (-s: auto-summarize)",
         "/delete <n|id>    delete an opencode session (and its child sessions)",

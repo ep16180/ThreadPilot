@@ -5531,6 +5531,27 @@ with tempfile.TemporaryDirectory() as _td_budget_cmd:
         check("/budget invalid update is atomic",
               core_sessions.load_sessions()["t-budget-command"]["budget"]
               == _saved_budget)
+        check("/budget unlimited aliases parse",
+              core_parse.extract_command("/budget inf") == ("budget", ["inf"])
+              and core_parse.extract_command("/budget -1") == ("budget", ["-1"]))
+        commands_mod._budget(_ctx_budget, ["inf"])
+        _after_inf = core_sessions.load_sessions()["t-budget-command"]["budget"]
+        check("/budget inf clears only the tool override",
+              _after_inf == {"cost": 2.0, "tokens": 500}, str(_after_inf))
+        commands_mod._budget(_ctx_budget, ["tools=4"])
+        commands_mod._budget(_ctx_budget, ["-1"])
+        _after_minus_one = core_sessions.load_sessions()["t-budget-command"]["budget"]
+        check("/budget -1 clears only the tool override",
+              _after_minus_one == {"cost": 2.0, "tokens": 500},
+              str(_after_minus_one))
+        commands_mod._budget(_ctx_budget, ["tools=4"])
+        commands_mod._budget(_ctx_budget, ["tools=inf"])
+        check("/budget tools=inf clears the tool override",
+              "tools" not in core_sessions.load_sessions()["t-budget-command"]["budget"])
+        commands_mod._budget(_ctx_budget, ["tools=4"])
+        commands_mod._budget(_ctx_budget, ["tools=-1"])
+        check("/budget tools=-1 clears the tool override",
+              "tools" not in core_sessions.load_sessions()["t-budget-command"]["budget"])
         commands_mod._budget(_ctx_budget, ["cost=off"])
         check("/budget clears one override",
               "cost" not in core_sessions.load_sessions()["t-budget-command"]["budget"])
