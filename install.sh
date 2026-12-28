@@ -20,6 +20,16 @@ NONINTERACTIVE="${NONINTERACTIVE:-0}"
 log() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+AGENT="${AGENT:-}"
+if [ -z "$AGENT" ] && [ -f "$INSTALL_DIR/config.json" ]; then
+  AGENT="$($PYTHON -c 'import json,sys; print(json.load(open(sys.argv[1])).get("agent", "qwen"))' "$INSTALL_DIR/config.json" 2>/dev/null || true)"
+fi
+AGENT="${AGENT:-qwen}"
+case "$AGENT" in
+  opencode|qwen) ;;
+  *) die "AGENT must be opencode or qwen" ;;
+esac
+AGENT_BIN="$AGENT"
 clear_screen() {
   if [ "${TERM:-}" != "dumb" ]; then
     printf '\033[2J\033[H'
@@ -28,7 +38,22 @@ clear_screen() {
 use_tui() {
   [ "$NONINTERACTIVE" != "1" ] || return 1
   [ "${FORCE_TUI:-0}" = "1" ] && return 0
-  [ -t 0 ] && [ -t 1 ]
+  [ -t 1 ] || return 1
+  [ -t 0 ] || [ -r /dev/tty ]
+}
+
+tty_read() {
+  local prompt="$1" var="$2"
+  if [ -t 0 ] || [ "${FORCE_TUI:-0}" = "1" ]; then
+    read -r -p "$prompt" "$var"
+  else
+    [ -r /dev/tty ] || die "Interactive input requires a terminal; use NONINTERACTIVE=1"
+    read -r -p "$prompt" "$var" < /dev/tty
+  fi
+}
+
+python_ok() {
+  have "$PYTHON" && "$PYTHON" -c 'import sys; raise SystemExit(sys.version_info < (3, 9))' >/dev/null 2>&1
 }
 
 download() {
@@ -36,7 +61,7 @@ download() {
     # curl's built-in progress bar is portable and shows transfer progress.
     curl -fSL --retry 3 --progress-bar "$1" -o "$2"
   elif have wget; then
-    wget -O "$2" "$1"
+    wget --progress=bar -O "$2" "$1"
   else
     die "curl or wget is required to download the release"
   fi
@@ -54,6 +79,7 @@ sha256() {
 
 ensure_python() {
   if have "$PYTHON"; then
+    python_ok || die "$PYTHON is older than 3.9; install Python 3.9+ and rerun"
     return
   fi
   case "$(uname -s)" in
@@ -81,7 +107,7 @@ ensure_python() {
       ;;
     *) die "Unsupported operating system: $(uname -s)" ;;
   esac
-  have "$PYTHON" || die "$PYTHON installation failed"
+  python_ok || die "$PYTHON 3.9+ installation failed"
 }
 
 MISSING=()
@@ -106,12 +132,13 @@ check_dependencies() {
   fi
   dep "curl or wget" bash -c 'command -v curl >/dev/null || command -v wget >/dev/null'
   dep "SHA-256 checksum tool" bash -c 'command -v shasum >/dev/null || command -v sha256sum >/dev/null'
-  dep "Python 3 ($PYTHON)" bash -c 'command -v "$1" >/dev/null' _ "$PYTHON"
+  dep "Python 3.9+ ($PYTHON)" python_ok
   dep "tar" bash -c 'command -v tar >/dev/null'
   dep "awk" bash -c 'command -v awk >/dev/null'
   dep "mktemp" bash -c 'command -v mktemp >/dev/null'
   dep "uname" bash -c 'command -v uname >/dev/null'
   dep "tr" bash -c 'command -v tr >/dev/null'
+  dep "Agent CLI ($AGENT_BIN)" bash -c 'command -v "$1" >/dev/null && "$1" --version >/dev/null 2>&1' _ "$AGENT_BIN"
   if ! have curl && ! have wget; then
     die "curl or wget is required; install one and rerun the installer"
   fi
@@ -122,6 +149,9 @@ check_dependencies() {
   for cmd in tar awk mktemp uname tr; do
     have "$cmd" || die "Required command not found: $cmd"
   done
+  have "$AGENT_BIN" || die "Agent CLI $AGENT_BIN is required; install and authenticate it before rerunning"
+  "$AGENT_BIN" --version >/dev/null 2>&1 || die "Agent CLI $AGENT_BIN failed its --version check"
+  log "  Agent CLI authentication is a required pre-install step (see README)."
   if [ "${#MISSING[@]}" -gt 0 ]; then
     log "  Missing: ${MISSING[*]}"
   else
@@ -146,7 +176,7 @@ select_features() {
   [ "$SKIP_SERVICE" = "1" ] || default="$default,3"
   [ "$SKIP_AUTH" = "1" ] || default="$default,4"
   local choice
-  read -r -p "Components [$default]: " choice
+  tty_read "Components [$default]: " choice
   choice="${choice:-$default}"
   SKIP_BROWSER=1
   SKIP_SERVICE=1
@@ -213,10 +243,10 @@ if [ ! -f config.json ]; then
   chmod 600 config.json
   if [ -z "${ALLOWED_SENDERS:-}" ]; then
     [ "$NONINTERACTIVE" != "1" ] || die "Set ALLOWED_SENDERS for a noninteractive install"
-    read -r -p "Allowed sender email (required): " ALLOWED_SENDERS
+    tty_read "Allowed sender email (required): " ALLOWED_SENDERS
   fi
   if [ -z "${FROM_ADDRESS:-}" ] && [ "$NONINTERACTIVE" != "1" ]; then
-    read -r -p "Daemon Gmail address (optional): " FROM_ADDRESS
+    tty_read "Daemon Gmail address (optional): " FROM_ADDRESS
   fi
   ALLOWED_SENDERS="$ALLOWED_SENDERS" FROM_ADDRESS="${FROM_ADDRESS:-}" .venv/bin/python - <<'PY'
 import json
@@ -239,6 +269,7 @@ os.replace(tmp, path)
 os.chmod(path, 0o600)
 PY
 fi
+chmod 600 config.json
 
 if [ ! -f credentials.json ] && [ ! -f token.json ]; then
   log "==> Google Cloud setup required"
@@ -250,22 +281,20 @@ if [ ! -f credentials.json ] && [ ! -f token.json ]; then
   elif [ "$NONINTERACTIVE" = "1" ]; then
     die "credentials.json is required for a noninteractive install"
   else
-    read -r -p "Press Enter after saving credentials.json: " _
+    tty_read "Press Enter after saving credentials.json: " _
     [ -f credentials.json ] || die "credentials.json was not created"
   fi
 fi
 
 if [ ! -f token.json ] && [ "$SKIP_AUTH" != "1" ]; then
+  if [ "$NONINTERACTIVE" = "1" ]; then
+    die "token.json is required for a noninteractive install; run core/auth.py interactively first or set SKIP_AUTH=1"
+  fi
   log "==> Signing in to the daemon Gmail mailbox"
   .venv/bin/python core/auth.py
 fi
 
 .venv/bin/python -c 'from core import config; assert config.ALLOWED_SENDERS, "allowed_senders is empty"; print("==> Config valid; auth_mode=" + config.AUTH_MODE)'
-AGENT="$(.venv/bin/python -c 'from core import config; print(config.AGENT)')"
-if [ "$AGENT" = "opencode" ]; then AGENT_BIN=opencode; else AGENT_BIN=qwen; fi
-if ! have "$AGENT_BIN"; then
-  log "==> Warning: $AGENT_BIN is not on PATH; install and authenticate it before using agent features"
-fi
 
 if [ "$SKIP_SERVICE" = "1" ]; then
   log "==> Skipping service installation (SKIP_SERVICE=1)"

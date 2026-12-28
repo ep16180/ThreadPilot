@@ -111,8 +111,10 @@ OAuth and service setup. It preserves existing configuration files and requires 
 extra TUI packages.
 
 For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
-`SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. The agent CLI (Qwen Code or
-OpenCode) must already be installed and authenticated; the installer checks for it.
+`SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. Noninteractive mode never
+launches browser OAuth; provide `token.json` or set `SKIP_AUTH=1`. The agent CLI (Qwen
+Code or OpenCode) must already be installed and authenticated; the installer checks for
+it before downloading.
 
 For manual setup, use the steps below.
 
