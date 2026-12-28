@@ -130,7 +130,7 @@ exit 0
         for name in (
             "bash", "sh", "env", "tar", "awk", "mktemp", "uname", "tr",
             "shasum", "python3", "cp", "mkdir", "mv", "cat", "chmod",
-            "dirname", "rm",
+            "dirname", "rm", "sleep",
         ):
             path = shutil.which(name)
             if path:
@@ -185,6 +185,9 @@ exit 0
         result = self._run(self._env())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--progress-bar", self.curl_args.read_text())
+        self.assertIn("✓ curl or wget", result.stdout)
+        self.assertIn("✓ OpenCode CLI", result.stdout)
+        self.assertIn("✓ OpenCode auth store", result.stdout)
         self.assertFalse(self.auth_marker.exists())
         cfg = json.loads((self.install / "config.json").read_text())
         self.assertEqual(cfg["allowed_senders"], ["sender@example.com"])
@@ -219,6 +222,7 @@ exit 0
         result = self._run(self._env(PYTHON="python3"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("older than 3.9", result.stderr)
+        self.assertIn("✗ Python 3.9+", result.stdout)
         self.assertFalse(self.curl_args.exists())
 
     def test_agent_cli_version_is_checked_before_download(self):

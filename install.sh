@@ -42,6 +42,36 @@ use_tui() {
   [ -t 0 ] || [ -r /dev/tty ]
 }
 
+SPINNER_PID=""
+spinner_start() {
+  use_tui || return 0
+  [ -z "$SPINNER_PID" ] || return 0
+  local message="$1"
+  (
+    set +e
+    frames=( '|' '/' '-' '\' )
+    i=0
+    while :; do
+      printf '\r%s %s' "${frames[$i]}" "$message"
+      sleep 0.12
+      i=$(( (i + 1) % 4 ))
+    done
+  ) &
+  SPINNER_PID=$!
+}
+spinner_stop() {
+  if [ -n "${SPINNER_PID:-}" ]; then
+    kill "$SPINNER_PID" 2>/dev/null || true
+    wait "$SPINNER_PID" 2>/dev/null || true
+    SPINNER_PID=""
+    if [ "${TERM:-}" != "dumb" ]; then
+      printf '\r\033[K'
+    else
+      printf '\r\n'
+    fi
+  fi
+}
+
 tty_read() {
   local prompt="$1" var="$2"
   if [ -t 0 ] || [ "${FORCE_TUI:-0}" = "1" ]; then
@@ -111,22 +141,41 @@ ensure_python() {
 }
 
 MISSING=()
+RESULTS=()
 dep() {
   local label="$1"
   shift
   if "$@" >/dev/null 2>&1; then
-    log "  [ok] $label"
+    RESULTS+=("✓ $label")
   else
-    log "  [missing] $label"
+    RESULTS+=("✗ $label")
     MISSING+=("$label")
   fi
 }
+dep_optional() {
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then
+    RESULTS+=("✓ $label")
+  else
+    RESULTS+=("✗ $label (optional)")
+  fi
+}
+print_results() {
+  local result
+  for result in "${RESULTS[@]}"; do
+    log "  $result"
+  done
+}
 
 check_dependencies() {
+  RESULTS=()
+  MISSING=()
   if use_tui; then
     clear_screen
     log "Email Agent installer — pre-install dependency check"
     log "=================================================="
+    spinner_start "Checking dependencies..."
   else
     log "==> Pre-install dependency check"
   fi
@@ -138,7 +187,19 @@ check_dependencies() {
   dep "mktemp" bash -c 'command -v mktemp >/dev/null'
   dep "uname" bash -c 'command -v uname >/dev/null'
   dep "tr" bash -c 'command -v tr >/dev/null'
-  dep "Agent CLI ($AGENT_BIN)" bash -c 'command -v "$1" >/dev/null && "$1" --version >/dev/null 2>&1' _ "$AGENT_BIN"
+  dep "sleep" bash -c 'command -v sleep >/dev/null'
+  if [ "$AGENT_BIN" = "opencode" ]; then
+    dep "OpenCode CLI" bash -c 'command -v opencode >/dev/null && opencode --version >/dev/null 2>&1'
+    dep "OpenCode auth store" bash -c 'command -v opencode >/dev/null && opencode auth list >/dev/null 2>&1'
+  else
+    dep "Agent CLI ($AGENT_BIN)" bash -c 'command -v "$1" >/dev/null && "$1" --version >/dev/null 2>&1' _ "$AGENT_BIN"
+    dep_optional "OpenCode CLI (optional)" bash -c 'command -v opencode >/dev/null && opencode --version >/dev/null 2>&1'
+    dep_optional "OpenCode auth store (optional)" bash -c 'command -v opencode >/dev/null && opencode auth list >/dev/null 2>&1'
+  fi
+  if use_tui; then
+    spinner_stop
+  fi
+  print_results
   if ! have curl && ! have wget; then
     die "curl or wget is required; install one and rerun the installer"
   fi
@@ -146,11 +207,14 @@ check_dependencies() {
     die "shasum or sha256sum is required to verify the release"
   fi
   local cmd
-  for cmd in tar awk mktemp uname tr; do
+  for cmd in tar awk mktemp uname tr sleep; do
     have "$cmd" || die "Required command not found: $cmd"
   done
   have "$AGENT_BIN" || die "Agent CLI $AGENT_BIN is required; install and authenticate it before rerunning"
   "$AGENT_BIN" --version >/dev/null 2>&1 || die "Agent CLI $AGENT_BIN failed its --version check"
+  if [ "$AGENT_BIN" = "opencode" ]; then
+    opencode auth list >/dev/null 2>&1 || die "OpenCode authentication check failed; run opencode auth login"
+  fi
   log "  Agent CLI authentication is a required pre-install step (see README)."
   if [ "${#MISSING[@]}" -gt 0 ]; then
     log "  Missing: ${MISSING[*]}"
@@ -195,12 +259,15 @@ select_features() {
   done
 }
 
+trap 'spinner_stop' EXIT
 check_dependencies
 select_features
+spinner_start "Preparing Python..."
 ensure_python
+spinner_stop
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/email-agent-install.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'spinner_stop; rm -rf "$TMP_DIR"' EXIT
 ARCHIVE="$TMP_DIR/email-agent.tar.gz"
 log "==> Downloading $REPO_URL archive $VERSION"
 download "$REPO_URL/archive/refs/tags/$VERSION.tar.gz" "$ARCHIVE"
@@ -231,8 +298,10 @@ if [ ! -x .venv/bin/python ]; then
   "$PYTHON" -m venv .venv
 fi
 log "==> Installing Python dependencies"
+spinner_start "Installing Python dependencies..."
 .venv/bin/python -m pip install -q --upgrade pip
 .venv/bin/python -m pip install -q -r requirements.txt
+spinner_stop
 if [ "$SKIP_BROWSER" != "1" ]; then
   log "==> Installing Chromium for /browse (set SKIP_BROWSER=1 to skip)"
   .venv/bin/playwright install chromium

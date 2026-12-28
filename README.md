@@ -103,12 +103,13 @@ Run the installer from `main`:
 curl -fsSL https://raw.githubusercontent.com/ep16180/email-to-computer/main/install.sh | bash
 ```
 
-The installer first checks pre-install dependencies, then shows an interactive component
-selector for the core app, browser capture, daemon service, and Google OAuth. It downloads
-the pinned `v1.11.0` release archive with a progress bar, verifies its SHA-256, installs
-Python dependencies and optional Chromium, scaffolds `config.json`, and guides Google
-OAuth and service setup. It preserves existing configuration files and requires no
-extra TUI packages.
+The installer first checks pre-install dependencies with animated status indicators and
+`✓`/`✗` icons, then shows an interactive component selector for the core app, browser
+capture, daemon service, and Google OAuth. It includes OpenCode CLI and auth-store
+prechecks, downloads the pinned `v1.11.0` release archive with a progress bar, verifies
+its SHA-256, installs Python dependencies and optional Chromium, scaffolds `config.json`,
+and guides Google OAuth and service setup. It preserves existing configuration files and
+requires no extra TUI packages.
 
 For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
 `SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. Noninteractive mode never
