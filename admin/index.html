@@ -115,9 +115,10 @@
   .muted { color: var(--muted-ink); }
   pre#logs {
     background: var(--snow); border: 1px solid var(--divider); border-radius: 12px;
-    padding: 14px; overflow: auto; max-height: 420px; margin: 0;
+    padding: 14px; overflow: auto; overflow-x: auto; max-height: 420px; margin: 0;
     font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--ink);
-    white-space: pre-wrap; word-break: break-word;
+    /* Basalt-style logs: one record per line; scroll horizontally for long lines. */
+    white-space: pre; word-break: normal; overflow-wrap: normal;
   }
   /* log color coding (togglable): timestamp / level / thread+strings / errors */
   .lg-ts { color: #B58900; font-weight: 600; }  /* solarized yellow: readable
@@ -127,7 +128,11 @@
   .lg-err { color: var(--red-ink); font-weight: 600; }
   .lg-debug { color: var(--muted-ink); }
   .lg-thread, .lg-str { color: var(--secondary); }
-  .lg-agent { color: #8944AB; }  /* Apple systemPurple ink: agent output */
+  .lg-agent {
+    color: #8944AB;  /* Apple systemPurple ink: agent output */
+    /* Only agent replies may wrap; other log records stay one line. */
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   /* buttons: ghost by default; outline = Apple's blue "Shop iPhone" pill;
      primary = filled vivid blue; danger = red outline (destructive) */
   button {
