@@ -3,11 +3,17 @@
 import hashlib
 import json
 import os
+import pty
+import select
+import shlex
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -35,11 +41,12 @@ class InstallTests(unittest.TestCase):
         self.python_log = root / "python.log"
         self.auth_marker = root / "auth.marker"
         self.curl_args = root / "curl.args"
+        self.wget_args = root / "wget.args"
         self.bin = root / "bin"
         self.bin.mkdir()
         self._write_executable(self.bin / "curl", """#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\\n' "$@" > "$MOCK_CURL_ARGS"
+printf '%s\\n' "$@" >> "$MOCK_CURL_ARGS"
 out=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -47,7 +54,10 @@ while [ $# -gt 0 ]; do
     *) shift;;
   esac
 done
-[ -n "$out" ] || exit 1
+if [ -z "$out" ]; then
+  cat "$MOCK_INSTALLER"
+  exit 0
+fi
 cp "$MOCK_ARCHIVE" "$out"
 """)
         self._write_executable(self.bin / "opencode", """#!/usr/bin/env bash
@@ -99,7 +109,9 @@ exit 0
             "NONINTERACTIVE": "1",
             "TERM": "dumb",
             "MOCK_ARCHIVE": str(self.archive),
+            "MOCK_INSTALLER": str(INSTALLER),
             "MOCK_CURL_ARGS": str(self.curl_args),
+            "MOCK_WGET_ARGS": str(self.wget_args),
             "MOCK_PYTHON_LOG": str(self.python_log),
             "MOCK_AUTH_MARKER": str(self.auth_marker),
         })
@@ -111,6 +123,63 @@ exit 0
             ["bash", str(INSTALLER)], env=env, input=input_text,
             text=True, capture_output=True, timeout=30,
         )
+
+    def _restricted_path(self):
+        restricted = Path(self._tmp.name) / "restricted-bin"
+        restricted.mkdir()
+        for name in (
+            "bash", "sh", "env", "tar", "awk", "mktemp", "uname", "tr",
+            "shasum", "python3", "cp", "mkdir", "mv", "cat", "chmod",
+            "dirname", "rm",
+        ):
+            path = shutil.which(name)
+            if path:
+                os.symlink(path, restricted / name)
+        return str(self.bin) + os.pathsep + str(restricted)
+
+    def _run_pty_pipeline(self, env):
+        env = env.copy()
+        env.pop("FORCE_TUI", None)
+        command = f"curl https://example.invalid/install.sh | bash {shlex.quote(str(INSTALLER))}"
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe("sh", ["sh", "-c", command], env)
+        output = b""
+        sent = False
+        deadline = time.time() + 30
+        status = None
+        try:
+            while time.time() < deadline:
+                ready, _, _ = select.select([fd], [], [], 0.2)
+                if ready:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        chunk = b""
+                    if chunk:
+                        output += chunk
+                        if not sent and b"Components [" in output:
+                            os.write(fd, b"1\n")
+                            sent = True
+                    else:
+                        break
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+            else:
+                os.kill(pid, signal.SIGTERM)
+                self.fail("pty installer timed out")
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if status is None:
+            try:
+                _, status = os.waitpid(pid, 0)
+            except ChildProcessError:
+                status = 0
+        return os.waitstatus_to_exitcode(status), output.decode("utf-8", "replace"), sent
 
     def test_noninteractive_install_and_progress_flag(self):
         result = self._run(self._env())
@@ -131,6 +200,18 @@ exit 0
         result = self._run(self._env(SKIP_AUTH="0"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("token.json is required for a noninteractive install", result.stderr)
+        self.assertFalse(self.auth_marker.exists())
+
+    def test_noninteractive_missing_credentials_and_token_is_rejected(self):
+        result = self._run(self._env(SKIP_AUTH="0"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("credentials.json is required for a noninteractive install", result.stderr)
+        self.assertFalse(self.auth_marker.exists())
+
+    def test_noninteractive_token_present_skips_oauth(self):
+        (self.install / "token.json").write_text("{}")
+        result = self._run(self._env(SKIP_AUTH="0"))
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.auth_marker.exists())
 
     def test_old_python_is_rejected_before_download(self):
@@ -157,6 +238,39 @@ exit 0
         self.assertIn("Choose optional components", result.stdout)
         self.assertIn("Skipping OAuth", result.stdout)
         self.assertIn("Skipping service", result.stdout)
+
+    def test_wget_progress_bar_is_used_when_curl_missing(self):
+        (self.bin / "curl").rename(self.bin / "curl.disabled")
+        self._write_executable(self.bin / "wget", """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$@" >> "$MOCK_WGET_ARGS"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) out="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+[ -n "$out" ] || exit 1
+cp "$MOCK_ARCHIVE" "$out"
+""")
+        env = self._env()
+        env["PATH"] = self._restricted_path()
+        result = self._run(env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--progress=bar", self.wget_args.read_text())
+        self.assertFalse(self.curl_args.exists())
+
+    def test_real_piped_tui_uses_dev_tty(self):
+        env = self._env(NONINTERACTIVE="0", SKIP_AUTH="0",
+                        SKIP_SERVICE="0", SKIP_BROWSER="0")
+        env.pop("FORCE_TUI", None)
+        code, output, sent = self._run_pty_pipeline(env)
+        self.assertEqual(code, 0, output)
+        self.assertTrue(sent)
+        self.assertIn("Choose optional components", output)
+        self.assertIn("Skipping OAuth", output)
+        self.assertFalse(self.auth_marker.exists())
 
 
 if __name__ == "__main__":
