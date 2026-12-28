@@ -6,9 +6,8 @@
 # NONINTERACTIVE, FORCE_TUI.
 set -euo pipefail
 
-VERSION="${EMAIL_AGENT_VERSION:-v1.11.0}"
-EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-896af29e8f4697c3ea795d5319939104b02e78f8cfe0de63e9234cf513a3176c}"
-EXPECTED_COMMIT="7479a670986843c46a2242b5704dab28c49eae5214026fbff59c674675c3652e"
+VERSION="${EMAIL_AGENT_VERSION:-v1.12.0}"
+EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-}"
 REPO_URL="https://github.com/ep16180/email-to-computer"
 INSTALL_DIR="${EMAIL_AGENT_DIR:-$HOME/local-ai/email-to-computer}"
 PYTHON="${PYTHON:-python3}"
@@ -92,6 +91,16 @@ download() {
     curl -fSL --retry 3 --progress-bar "$1" -o "$2"
   elif have wget; then
     wget --progress=bar -O "$2" "$1"
+  else
+    die "curl or wget is required to download the release"
+  fi
+}
+
+download_quiet() {
+  if have curl; then
+    curl -fsSL "$1" -o "$2"
+  elif have wget; then
+    wget -q -O "$2" "$1"
   else
     die "curl or wget is required to download the release"
   fi
@@ -271,6 +280,12 @@ trap 'spinner_stop; rm -rf "$TMP_DIR"' EXIT
 ARCHIVE="$TMP_DIR/email-agent.tar.gz"
 log "==> Downloading $REPO_URL archive $VERSION"
 download "$REPO_URL/archive/refs/tags/$VERSION.tar.gz" "$ARCHIVE"
+if [ -z "$EXPECTED_SHA256" ]; then
+  CHECKSUM_FILE="$TMP_DIR/SHA256SUMS"
+  download_quiet "$REPO_URL/releases/download/$VERSION/SHA256SUMS" "$CHECKSUM_FILE"
+  EXPECTED_SHA256="$(awk 'NR==1 {print $1}' "$CHECKSUM_FILE")"
+fi
+[ -n "$EXPECTED_SHA256" ] || die "Could not read the expected SHA-256"
 ACTUAL_SHA256="$(sha256 "$ARCHIVE")"
 [ "$ACTUAL_SHA256" = "$EXPECTED_SHA256" ] || die "Checksum mismatch: expected $EXPECTED_SHA256, got $ACTUAL_SHA256"
 log "==> Checksum verified"
@@ -289,7 +304,7 @@ else
   [ ! -e "$INSTALL_DIR" ] || die "$INSTALL_DIR exists but is not an Email Agent installation"
   mkdir -p "$(dirname "$INSTALL_DIR")"
   mv "$TMP_DIR/src" "$INSTALL_DIR"
-  log "==> Installed files at $INSTALL_DIR (commit $EXPECTED_COMMIT)"
+  log "==> Installed files at $INSTALL_DIR"
 fi
 
 cd "$INSTALL_DIR"

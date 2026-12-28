@@ -48,9 +48,11 @@ class InstallTests(unittest.TestCase):
 set -euo pipefail
 printf '%s\\n' "$@" >> "$MOCK_CURL_ARGS"
 out=""
+url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2;;
+    http*) url="$1"; shift;;
     *) shift;;
   esac
 done
@@ -58,7 +60,10 @@ if [ -z "$out" ]; then
   cat "$MOCK_INSTALLER"
   exit 0
 fi
-cp "$MOCK_ARCHIVE" "$out"
+case "$url" in
+  *SHA256SUMS) printf '%s  archive.tar.gz\\n' "$MOCK_ARCHIVE_HASH" > "$out";;
+  *) cp "$MOCK_ARCHIVE" "$out";;
+esac
 """)
         self._write_executable(self.bin / "opencode", """#!/usr/bin/env bash
 [ "${1:-}" = "--version" ] && exit 0
@@ -109,6 +114,7 @@ exit 0
             "NONINTERACTIVE": "1",
             "TERM": "dumb",
             "MOCK_ARCHIVE": str(self.archive),
+            "MOCK_ARCHIVE_HASH": self.archive_hash,
             "MOCK_INSTALLER": str(INSTALLER),
             "MOCK_CURL_ARGS": str(self.curl_args),
             "MOCK_WGET_ARGS": str(self.wget_args),
@@ -197,6 +203,13 @@ exit 0
         result = self._run(self._env(EMAIL_AGENT_SHA256="0" * 64))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Checksum mismatch", result.stderr)
+
+    def test_checksum_asset_is_used_without_override(self):
+        env = self._env()
+        env.pop("EMAIL_AGENT_SHA256", None)
+        result = self._run(env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SHA256SUMS", self.curl_args.read_text())
 
     def test_noninteractive_oauth_never_launches_browser(self):
         (self.install / "credentials.json").write_text("{}")
