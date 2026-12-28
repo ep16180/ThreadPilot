@@ -90,10 +90,31 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   [Agent backends](#agent-backends))
 - A Google account for the **daemon mailbox** (the address the agent sends from) and any
   Google Cloud project (free)
-- For `/browse`: Playwright and Chromium (installed by `./setup.sh`, or manually with
-  `.venv/bin/playwright install chromium`)
+- For `/browse`: Playwright and Chromium (installed by `install.sh` or `./setup.sh`, or
+  manually with `.venv/bin/playwright install chromium`)
 
 ## Setup
+
+### One-command install
+
+Run the installer from `main`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ep16180/email-to-computer/main/install.sh | bash
+```
+
+The installer first checks pre-install dependencies, then shows an interactive component
+selector for the core app, browser capture, daemon service, and Google OAuth. It downloads
+the pinned `v1.11.0` release archive with a progress bar, verifies its SHA-256, installs
+Python dependencies and optional Chromium, scaffolds `config.json`, and guides Google
+OAuth and service setup. It preserves existing configuration files and requires no
+extra TUI packages.
+
+For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
+`SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. The agent CLI (Qwen Code or
+OpenCode) must already be installed and authenticated; the installer checks for it.
+
+For manual setup, use the steps below.
 
 ### 1. Google Cloud (one-time, ~5 minutes)
 
@@ -762,6 +783,7 @@ email-agent/
 ├── admin/             # local admin dashboard: panel.py + index.html + login.html + browser.svg
 ├── tests/
 │   └── test_email_agent.py   # offline test suite (no network, no mailbox)
+├── install.sh          # TUI installer + dependency checks + checksum verification
 ├── setup.sh           # venv + deps + config scaffold
 ├── services/
 │   └── install-service.sh   # launchd / systemd install & uninstall

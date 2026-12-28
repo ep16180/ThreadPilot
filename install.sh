@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Email Agent one-command installer with a small interactive TUI.
+# Usage: bash install.sh
+# Environment overrides: EMAIL_AGENT_DIR, EMAIL_AGENT_VERSION, EMAIL_AGENT_SHA256,
+# ALLOWED_SENDERS, FROM_ADDRESS, PYTHON, SKIP_BROWSER, SKIP_AUTH, SKIP_SERVICE,
+# NONINTERACTIVE, FORCE_TUI.
+set -euo pipefail
+
+VERSION="${EMAIL_AGENT_VERSION:-v1.11.0}"
+EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-896af29e8f4697c3ea795d5319939104b02e78f8cfe0de63e9234cf513a3176c}"
+EXPECTED_COMMIT="7479a670986843c46a2242b5704dab28c49eae5214026fbff59c674675c3652e"
+REPO_URL="https://github.com/ep16180/email-to-computer"
+INSTALL_DIR="${EMAIL_AGENT_DIR:-$HOME/local-ai/email-to-computer}"
+PYTHON="${PYTHON:-python3}"
+SKIP_BROWSER="${SKIP_BROWSER:-0}"
+SKIP_AUTH="${SKIP_AUTH:-0}"
+SKIP_SERVICE="${SKIP_SERVICE:-0}"
+NONINTERACTIVE="${NONINTERACTIVE:-0}"
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+clear_screen() {
+  if [ "${TERM:-}" != "dumb" ]; then
+    printf '\033[2J\033[H'
+  fi
+}
+use_tui() {
+  [ "$NONINTERACTIVE" != "1" ] || return 1
+  [ "${FORCE_TUI:-0}" = "1" ] && return 0
+  [ -t 0 ] && [ -t 1 ]
+}
+
+download() {
+  if have curl; then
+    # curl's built-in progress bar is portable and shows transfer progress.
+    curl -fSL --retry 3 --progress-bar "$1" -o "$2"
+  elif have wget; then
+    wget -O "$2" "$1"
+  else
+    die "curl or wget is required to download the release"
+  fi
+}
+
+sha256() {
+  if have shasum; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif have sha256sum; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    die "shasum or sha256sum is required to verify the release"
+  fi
+}
+
+ensure_python() {
+  if have "$PYTHON"; then
+    return
+  fi
+  case "$(uname -s)" in
+    Darwin)
+      have brew || die "$PYTHON is required. Install Python 3 or Homebrew."
+      brew install python
+      ;;
+    Linux)
+      if have apt-get; then
+        SUDO=""
+        have sudo && SUDO="sudo"
+        $SUDO apt-get update
+        $SUDO apt-get install -y python3 python3-venv python3-pip
+      elif have dnf; then
+        SUDO=""
+        have sudo && SUDO="sudo"
+        $SUDO dnf install -y python3 python3-pip
+      elif have yum; then
+        SUDO=""
+        have sudo && SUDO="sudo"
+        $SUDO yum install -y python3 python3-pip
+      else
+        die "$PYTHON is required and no supported package manager was found"
+      fi
+      ;;
+    *) die "Unsupported operating system: $(uname -s)" ;;
+  esac
+  have "$PYTHON" || die "$PYTHON installation failed"
+}
+
+MISSING=()
+dep() {
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then
+    log "  [ok] $label"
+  else
+    log "  [missing] $label"
+    MISSING+=("$label")
+  fi
+}
+
+check_dependencies() {
+  if use_tui; then
+    clear_screen
+    log "Email Agent installer — pre-install dependency check"
+    log "=================================================="
+  else
+    log "==> Pre-install dependency check"
+  fi
+  dep "curl or wget" bash -c 'command -v curl >/dev/null || command -v wget >/dev/null'
+  dep "SHA-256 checksum tool" bash -c 'command -v shasum >/dev/null || command -v sha256sum >/dev/null'
+  dep "Python 3 ($PYTHON)" bash -c 'command -v "$1" >/dev/null' _ "$PYTHON"
+  dep "tar" bash -c 'command -v tar >/dev/null'
+  dep "awk" bash -c 'command -v awk >/dev/null'
+  dep "mktemp" bash -c 'command -v mktemp >/dev/null'
+  dep "uname" bash -c 'command -v uname >/dev/null'
+  dep "tr" bash -c 'command -v tr >/dev/null'
+  if ! have curl && ! have wget; then
+    die "curl or wget is required; install one and rerun the installer"
+  fi
+  if ! have shasum && ! have sha256sum; then
+    die "shasum or sha256sum is required to verify the release"
+  fi
+  local cmd
+  for cmd in tar awk mktemp uname tr; do
+    have "$cmd" || die "Required command not found: $cmd"
+  done
+  if [ "${#MISSING[@]}" -gt 0 ]; then
+    log "  Missing: ${MISSING[*]}"
+  else
+    log "  All required dependencies are present."
+  fi
+}
+
+select_features() {
+  use_tui || return 0
+  clear_screen
+  log "Email Agent installer"
+  log "====================="
+  log "Core features included: AI agent, terminal mode, approvals, budgets,"
+  log "sessions, rich email, and the admin panel."
+  log "Choose optional components to install (comma-separated numbers):"
+  log "  1) Core app + Python dependencies (required)"
+  log "  2) Browser capture (/browse) — Chromium"
+  log "  3) Daemon service — launchd/systemd"
+  log "  4) Google OAuth sign-in"
+  local default="1"
+  [ "$SKIP_BROWSER" = "1" ] || default="$default,2"
+  [ "$SKIP_SERVICE" = "1" ] || default="$default,3"
+  [ "$SKIP_AUTH" = "1" ] || default="$default,4"
+  local choice
+  read -r -p "Components [$default]: " choice
+  choice="${choice:-$default}"
+  SKIP_BROWSER=1
+  SKIP_SERVICE=1
+  SKIP_AUTH=1
+  local item
+  IFS=',' read -ra items <<< "$choice"
+  for item in "${items[@]}"; do
+    item="$(printf '%s' "$item" | tr -d '[:space:]')"
+    case "$item" in
+      1) ;;
+      2) SKIP_BROWSER=0 ;;
+      3) SKIP_SERVICE=0 ;;
+      4) SKIP_AUTH=0 ;;
+      *) die "Invalid component selection: $item" ;;
+    esac
+  done
+}
+
+check_dependencies
+select_features
+ensure_python
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/email-agent-install.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+ARCHIVE="$TMP_DIR/email-agent.tar.gz"
+log "==> Downloading $REPO_URL archive $VERSION"
+download "$REPO_URL/archive/refs/tags/$VERSION.tar.gz" "$ARCHIVE"
+ACTUAL_SHA256="$(sha256 "$ARCHIVE")"
+[ "$ACTUAL_SHA256" = "$EXPECTED_SHA256" ] || die "Checksum mismatch: expected $EXPECTED_SHA256, got $ACTUAL_SHA256"
+log "==> Checksum verified"
+
+mkdir "$TMP_DIR/src"
+tar -xzf "$ARCHIVE" -C "$TMP_DIR/src" --strip-components=1
+[ -f "$TMP_DIR/src/loop.py" ] || die "Downloaded archive does not contain loop.py"
+ARCHIVE_VERSION="$(cat "$TMP_DIR/src/VERSION")"
+[ "$ARCHIVE_VERSION" = "${VERSION#v}" ] || die "Archive VERSION $ARCHIVE_VERSION does not match $VERSION"
+
+if [ -f "$INSTALL_DIR/loop.py" ]; then
+  EXISTING_VERSION="$(cat "$INSTALL_DIR/VERSION" 2>/dev/null || true)"
+  [ "$EXISTING_VERSION" = "$ARCHIVE_VERSION" ] || die "Existing install has version $EXISTING_VERSION; expected $ARCHIVE_VERSION"
+  log "==> Using existing installation at $INSTALL_DIR"
+else
+  [ ! -e "$INSTALL_DIR" ] || die "$INSTALL_DIR exists but is not an Email Agent installation"
+  mkdir -p "$(dirname "$INSTALL_DIR")"
+  mv "$TMP_DIR/src" "$INSTALL_DIR"
+  log "==> Installed files at $INSTALL_DIR (commit $EXPECTED_COMMIT)"
+fi
+
+cd "$INSTALL_DIR"
+if [ ! -x .venv/bin/python ]; then
+  log "==> Creating Python virtual environment"
+  "$PYTHON" -m venv .venv
+fi
+log "==> Installing Python dependencies"
+.venv/bin/python -m pip install -q --upgrade pip
+.venv/bin/python -m pip install -q -r requirements.txt
+if [ "$SKIP_BROWSER" != "1" ]; then
+  log "==> Installing Chromium for /browse (set SKIP_BROWSER=1 to skip)"
+  .venv/bin/playwright install chromium
+fi
+
+if [ ! -f config.json ]; then
+  cp config.example.json config.json
+  chmod 600 config.json
+  if [ -z "${ALLOWED_SENDERS:-}" ]; then
+    [ "$NONINTERACTIVE" != "1" ] || die "Set ALLOWED_SENDERS for a noninteractive install"
+    read -r -p "Allowed sender email (required): " ALLOWED_SENDERS
+  fi
+  if [ -z "${FROM_ADDRESS:-}" ] && [ "$NONINTERACTIVE" != "1" ]; then
+    read -r -p "Daemon Gmail address (optional): " FROM_ADDRESS
+  fi
+  ALLOWED_SENDERS="$ALLOWED_SENDERS" FROM_ADDRESS="${FROM_ADDRESS:-}" .venv/bin/python - <<'PY'
+import json
+import os
+path = "config.json"
+with open(path) as f:
+    cfg = json.load(f)
+senders = [s.strip() for s in os.environ.get("ALLOWED_SENDERS", "").split(",") if s.strip()]
+if not senders or any("@" not in s for s in senders):
+    raise SystemExit("Allowed sender email is required")
+cfg["allowed_senders"] = senders
+cfg["from_address"] = os.environ.get("FROM_ADDRESS") or None
+cfg["auth_mode"] = "off"
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+os.chmod(path, 0o600)
+PY
+fi
+
+if [ ! -f credentials.json ] && [ ! -f token.json ]; then
+  log "==> Google Cloud setup required"
+  log "  1. Enable the Gmail API in Google Cloud Console."
+  log "  2. Create OAuth credentials for a Desktop app and save them as:"
+  log "     $INSTALL_DIR/credentials.json"
+  if [ "$SKIP_AUTH" = "1" ]; then
+    log "==> Skipping OAuth (SKIP_AUTH=1)"
+  elif [ "$NONINTERACTIVE" = "1" ]; then
+    die "credentials.json is required for a noninteractive install"
+  else
+    read -r -p "Press Enter after saving credentials.json: " _
+    [ -f credentials.json ] || die "credentials.json was not created"
+  fi
+fi
+
+if [ ! -f token.json ] && [ "$SKIP_AUTH" != "1" ]; then
+  log "==> Signing in to the daemon Gmail mailbox"
+  .venv/bin/python core/auth.py
+fi
+
+.venv/bin/python -c 'from core import config; assert config.ALLOWED_SENDERS, "allowed_senders is empty"; print("==> Config valid; auth_mode=" + config.AUTH_MODE)'
+AGENT="$(.venv/bin/python -c 'from core import config; print(config.AGENT)')"
+if [ "$AGENT" = "opencode" ]; then AGENT_BIN=opencode; else AGENT_BIN=qwen; fi
+if ! have "$AGENT_BIN"; then
+  log "==> Warning: $AGENT_BIN is not on PATH; install and authenticate it before using agent features"
+fi
+
+if [ "$SKIP_SERVICE" = "1" ]; then
+  log "==> Skipping service installation (SKIP_SERVICE=1)"
+elif [ ! -f token.json ]; then
+  log "==> Service not started. After Google OAuth, run:"
+  log "    $INSTALL_DIR/services/install-service.sh install"
+else
+  "$INSTALL_DIR/services/install-service.sh" install
+fi
+
+log "==> Installation ready at $INSTALL_DIR"
+log "==> Logs: $INSTALL_DIR/agent.log"
