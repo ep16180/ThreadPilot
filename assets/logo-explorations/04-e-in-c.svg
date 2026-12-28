@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">E in a Two-way C</title>
+  <desc id="description">An E sits inside a C-shaped orbit with two arrowheads, forming an abstract E2C monogram about two-way email control.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#F8FAFC"/>
+
+<path d="M356 142A160 160 0 1 0 356 370" fill="none" stroke="#2563EB" stroke-width="30" stroke-linecap="round"/>
+<path d="M356 142L316 136L342 176Z" fill="#10B981"/>
+<path d="M356 370L316 376L342 336Z" fill="#2563EB"/>
+<rect x="190" y="172" width="34" height="168" rx="8" fill="#0F172A"/>
+<rect x="190" y="172" width="112" height="34" rx="8" fill="#0F172A"/>
+<rect x="190" y="239" width="88" height="34" rx="8" fill="#0F172A"/>
+<rect x="190" y="306" width="112" height="34" rx="8" fill="#0F172A"/>
+
+</svg>

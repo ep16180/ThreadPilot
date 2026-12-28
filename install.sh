@@ -6,7 +6,7 @@
 # NONINTERACTIVE, FORCE_TUI.
 set -euo pipefail
 
-VERSION="${EMAIL_AGENT_VERSION:-v1.12.0}"
+VERSION="${EMAIL_AGENT_VERSION:-v1.12.1}"
 EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-}"
 REPO_URL="https://github.com/ep16180/email-to-computer"
 INSTALL_DIR="${EMAIL_AGENT_DIR:-$HOME/local-ai/email-to-computer}"

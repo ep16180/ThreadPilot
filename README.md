@@ -106,7 +106,7 @@ curl -fsSL https://raw.githubusercontent.com/ep16180/email-to-computer/main/inst
 The installer first checks pre-install dependencies with animated status indicators and
 `✓`/`✗` icons, then shows an interactive component selector for the core app, browser
 capture, daemon service, and Google OAuth. It includes OpenCode CLI and auth-store
-prechecks, downloads the pinned `v1.12.0` release archive with a progress bar, verifies
+prechecks, downloads the pinned `v1.12.1` release archive with a progress bar, verifies
 its SHA-256 against the release’s `SHA256SUMS` asset, installs Python dependencies and
 optional Chromium, scaffolds `config.json`,
 and guides Google OAuth and service setup. It preserves existing configuration files and
@@ -726,7 +726,8 @@ python admin/panel.py --port 9000     # change the port
 - **Branding:** `admin/browser.svg` is the public `/favicon.svg` and the header/login
   icon. It is kept identical to `assets/project-logo.svg`. The remaining `assets/`
   files are logo concepts/source artwork and are not exposed through a general
-  asset-serving endpoint.
+  asset-serving endpoint. The logo exploration gallery is at
+  `assets/logo-explorations/index.html`.
 
 The daemon-control and update buttons are confirm-guarded in the UI; the
 underlying actions are dry-runnable (`run_daemon_action(..., dry_run=True)` /
@@ -784,6 +785,7 @@ email-agent/
 │   ├── commands.py    #   reply commands (/status /sessions /open /tail /stop /budget /help)
 │   ├── approval_gate.py  # PreToolUse hook: writes a request, waits for a decision
 │   └── approvals.py   #   bridges approval requests/decisions to the email thread
+├── assets/            # project logo + logo exploration gallery
 ├── admin/             # local admin dashboard: panel.py + index.html + login.html + browser.svg
 ├── tests/
 │   └── test_email_agent.py   # offline test suite (no network, no mailbox)

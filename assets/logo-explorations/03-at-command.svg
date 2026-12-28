@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">At Command</title>
+  <desc id="description">An at-sign built from vector shapes contains a terminal prompt, combining an email address with a computer command.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#111827"/>
+
+<circle cx="256" cy="256" r="184" fill="#1E3A8A"/>
+<circle cx="232" cy="252" r="116" fill="none" stroke="#F8FAFC" stroke-width="32"/>
+<path d="M348 164V306Q348 356 298 356H272" fill="none" stroke="#F8FAFC" stroke-width="32" stroke-linecap="round"/>
+<path d="M194 230L236 254L194 278" fill="none" stroke="#34D399" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M246 278H272" fill="none" stroke="#34D399" stroke-width="16" stroke-linecap="round"/>
+
+</svg>

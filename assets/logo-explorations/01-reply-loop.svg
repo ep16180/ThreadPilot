@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Reply Loop</title>
+  <desc id="description">A two-way reply loop surrounds an envelope containing a terminal prompt.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#0F172A"/>
+
+<circle cx="256" cy="256" r="190" fill="#111C33"/>
+<path d="M116 246C116 150 190 92 286 100" fill="none" stroke="#60A5FA" stroke-width="20" stroke-linecap="round"/>
+<path d="M300 100L256 78L266 126Z" fill="#60A5FA"/>
+<path d="M396 266C396 362 322 420 226 412" fill="none" stroke="#34D399" stroke-width="20" stroke-linecap="round"/>
+<path d="M212 412L256 390L246 436Z" fill="#34D399"/>
+<rect x="156" y="156" width="200" height="200" rx="42" fill="#F8FAFC"/>
+<path d="M178 182L256 238L334 182" fill="none" stroke="#1D4ED8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M202 274L244 308L202 342" fill="none" stroke="#0F172A" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M264 342H310" fill="none" stroke="#10B981" stroke-width="16" stroke-linecap="round"/>
+
+</svg>

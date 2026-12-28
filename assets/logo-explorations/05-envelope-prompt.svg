@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Envelope Prompt</title>
+  <desc id="description">A clean envelope contains both an envelope flap and a terminal prompt, making the email-to-command connection direct.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#2563EB"/>
+
+<rect x="80" y="128" width="352" height="256" rx="36" fill="#F8FAFC"/>
+<path d="M104 152L256 264L408 152" fill="none" stroke="#1D4ED8" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M158 292L204 326L158 360" fill="none" stroke="#0F172A" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M226 360H310" fill="none" stroke="#10B981" stroke-width="18" stroke-linecap="round"/>
+
+</svg>

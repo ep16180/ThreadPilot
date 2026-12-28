@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Approval Shield</title>
+  <desc id="description">A shield containing an envelope and a check mark represents trusted senders and approval gates.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#EFF6FF"/>
+
+<path d="M256 82L388 134V244C388 340 330 398 256 430C182 398 124 340 124 244V134Z" fill="#1D4ED8"/>
+<path d="M256 104L364 146V242C364 322 316 372 256 402C196 372 148 322 148 242V146Z" fill="#2563EB"/>
+<rect x="184" y="154" width="144" height="108" rx="16" fill="none" stroke="#FFFFFF" stroke-width="12"/>
+<path d="M196 170L256 214L316 170" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M190 306L236 352L326 262" fill="none" stroke="#4ADE80" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+
+</svg>
