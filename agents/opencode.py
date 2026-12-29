@@ -234,7 +234,8 @@ def build_args(session_id, attachments=(), title=None, agent=None, model=None):
         base += ["--model", str(effective_model)]
     if agent:
         base += ["--agent", str(agent)]
-    base += [str(a) for a in CFG.get("opencode_args") or []]
+    base += [str(a) for a in CFG.get("opencode_args") or []
+             if str(a).split("=", 1)[0] != "--auto"]
     for path in attachments:
         base += ["--file", str(path)]
     return base

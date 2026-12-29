@@ -11,7 +11,8 @@ import signal
 import time
 from pathlib import Path
 
-from core.config import AGENT_CWD, SANDBOX_COMMAND
+from core.config import (AGENT_CWD, SANDBOX_COMMAND,
+                         validate_sandbox_command)
 
 log = logging.getLogger("email-agent")
 
@@ -29,26 +30,23 @@ def ensure_sandbox_home(cwd=None):
 
 
 def sandbox_wrap(args):
-    """Prefix an agent/terminal command with the required isolation wrapper."""
-    if not SANDBOX_COMMAND:
-        raise RuntimeError(
-            "sandbox_command is required before agent or terminal execution")
+    """Prefix an agent/terminal command with a validated isolation wrapper."""
+    error = validate_sandbox_command(SANDBOX_COMMAND)
+    if error:
+        raise RuntimeError(error)
     return [*SANDBOX_COMMAND, *[str(arg) for arg in args]]
 
 
-_SENSITIVE_ENV_KEYS = {
-    "SSH_AUTH_SOCK", "SSH_AGENT_PID",
-    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID",
-    "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-    "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+_ENV_ALLOWLIST = {
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
+    "USER", "LOGNAME", "SHELL", "TERM", "HOSTNAME",
 }
 
 
 def sandbox_env():
-    """Return a subprocess environment without SSH-agent or credential access."""
-    env = dict(os.environ)
-    for key in _SENSITIVE_ENV_KEYS:
-        env.pop(key, None)
+    """Return a minimal subprocess environment with a private home directory."""
+    env = {key: value for key, value in os.environ.items()
+           if key in _ENV_ALLOWLIST}
     env["HOME"] = str(ensure_sandbox_home())
     return env
 

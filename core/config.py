@@ -6,6 +6,7 @@ API knowledge and no agent knowledge live here.
 """
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -318,6 +319,37 @@ BROWSER_FULL_PAGE = _as_bool(CFG["browser_full_page"])
 BROWSER_MAX_SCREENSHOT_BYTES = int(CFG["browser_max_screenshot_bytes"])
 
 
+_SANDBOX_RUNTIMES = {
+    "docker", "podman", "bwrap", "firejail", "sandbox-exec",
+    "systemd-run", "lxc", "incus",
+}
+_DANGEROUS_SANDBOX_ARGS = {
+    "--privileged", "--network=host", "--pid=host", "--ipc=host",
+    "--user=root", "--user=0", "--cap-add=all", "--volume=/:/",
+    "--bind=/:/", "--dev-bind=/ /",
+}
+
+
+def validate_sandbox_command(command=None):
+    """Return an error unless command uses an approved, non-dangerous runtime."""
+    command = list(SANDBOX_COMMAND if command is None else command)
+    if not command:
+        return "sandbox_command is required for agent or terminal execution"
+    executable = shutil.which(command[0])
+    if not executable or Path(executable).name not in _SANDBOX_RUNTIMES:
+        return ("sandbox_command must use an approved isolation runtime: "
+                + ", ".join(sorted(_SANDBOX_RUNTIMES)))
+    for index, arg in enumerate(command[1:], 1):
+        normalized = str(arg).lower()
+        if normalized in _DANGEROUS_SANDBOX_ARGS or "unconfined" in normalized:
+            return "sandbox_command contains a dangerous isolation flag"
+        if (normalized in {"/", "//"}
+                and str(command[index - 1]).lower() in {
+                    "--volume", "--bind", "--dev-bind", "-v"}):
+            return "sandbox_command must not mount the host root filesystem"
+    return None
+
+
 def execution_security_errors():
     """Return startup errors for insecure agent/terminal execution settings."""
     errors = []
@@ -328,8 +360,14 @@ def execution_security_errors():
     if AGENT == "opencode" and AGENT_ENABLED and OPENCODE_AUTO_APPROVE:
         errors.append(
             "opencode_auto_approve must be false for email-driven agent runs")
-    if (AGENT_ENABLED or TERMINAL_ENABLED) and not SANDBOX_COMMAND:
+    if AGENT == "opencode" and AGENT_APPROVAL_MODE in ("confirm", "strict"):
         errors.append(
-            "sandbox_command is required for agent or terminal execution; "
-            "configure an approved isolation wrapper or disable both features")
+            "agent_approval_mode is unsupported with OpenCode; use Qwen or disable it")
+    if any(str(arg).split("=", 1)[0] == "--auto"
+           for arg in CFG.get("opencode_args") or []):
+        errors.append("opencode_args must not include --auto")
+    if AGENT_ENABLED or TERMINAL_ENABLED:
+        sandbox_error = validate_sandbox_command()
+        if sandbox_error:
+            errors.append(sandbox_error)
     return errors

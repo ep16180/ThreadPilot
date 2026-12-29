@@ -60,6 +60,7 @@ cmd_mod.TERMINAL_ENABLED = True
 _PROCUTIL_TMP = tempfile.TemporaryDirectory()
 procutil.AGENT_CWD = _PROCUTIL_TMP.name
 procutil.sandbox_wrap = lambda args: args
+procutil.sandbox_env = lambda: {**os.environ, "HOME": procutil.ensure_sandbox_home()}
 _command_auth.has_scope = lambda authorization, scope: True
 
 PASS, FAIL = 0, 0
