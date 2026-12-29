@@ -1,7 +1,13 @@
 # Email Agent — You Autonomous AI Agents over Gmail
 
+[![GitHub Release](https://img.shields.io/github/v/release/ep16180/email-to-computer?display_name=tag)](https://github.com/ep16180/email-to-computer/releases)
+[![License: MIT](https://img.shields.io/github/license/ep16180/email-to-computer)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
+[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#requirements)
+
+
 Turn a Gmail mailbox into a remote control for a local coding agent —
-[Qwen Code](https://github.com/QwenLM/qwen-code) or [OpenCode](https://opencode.ai):
+[Qwen Code](https://github.com/QwenLM/qwen-code) or [OpenCode](https://github.com/anomalyco/opencode):
 email a request from an allowlisted address, and a daemon running the agent on your machine
 handles it and replies **in the same email thread**. No web UI — email *is* the interface.
 
