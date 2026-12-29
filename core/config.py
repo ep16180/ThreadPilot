@@ -323,11 +323,44 @@ _SANDBOX_RUNTIMES = {
     "docker", "podman", "bwrap", "firejail", "sandbox-exec",
     "systemd-run", "lxc", "incus",
 }
-_DANGEROUS_SANDBOX_ARGS = {
-    "--privileged", "--network=host", "--pid=host", "--ipc=host",
-    "--user=root", "--user=0", "--cap-add=all", "--volume=/:/",
-    "--bind=/:/", "--dev-bind=/ /",
-}
+def _root_mount(value):
+    """Return True for a bind mount whose source or destination is `/`."""
+    value = str(value).lower()
+    if value in {"/", "//"}:
+        return True
+    if "type=bind" in value:
+        for field in value.split(","):
+            key, separator, target = field.partition("=")
+            if separator and key in {"src", "source", "dst", "target"} \
+                    and target in {"/", "//"}:
+                return True
+    parts = value.split(":")
+    if parts and parts[0] in {"/", "//"}:
+        return True
+    return len(parts) > 1 and parts[1] in {"", "/", "//"}
+
+
+def _sandbox_arg_pairs(command):
+    """Yield normalized (flag, value) pairs for common CLI forms."""
+    args = [str(arg) for arg in command[1:]]
+    value_flags = {
+        "--network", "--pid", "--ipc", "--user", "--privileged",
+        "--cap-add", "--volume", "--bind", "--dev-bind", "-v", "--mount",
+        "--security-opt",
+    }
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        normalized = arg.lower()
+        if normalized.startswith("--") and "=" in normalized:
+            key, value = normalized.split("=", 1)
+            yield key, value
+        elif normalized in value_flags and index + 1 < len(args):
+            yield normalized, args[index + 1].lower()
+            index += 1
+        else:
+            yield normalized, ""
+        index += 1
 
 
 def validate_sandbox_command(command=None):
@@ -339,13 +372,19 @@ def validate_sandbox_command(command=None):
     if not executable or Path(executable).name not in _SANDBOX_RUNTIMES:
         return ("sandbox_command must use an approved isolation runtime: "
                 + ", ".join(sorted(_SANDBOX_RUNTIMES)))
-    for index, arg in enumerate(command[1:], 1):
-        normalized = str(arg).lower()
-        if normalized in _DANGEROUS_SANDBOX_ARGS or "unconfined" in normalized:
+    for key, value in _sandbox_arg_pairs(command):
+        if "unconfined" in value:
             return "sandbox_command contains a dangerous isolation flag"
-        if (normalized in {"/", "//"}
-                and str(command[index - 1]).lower() in {
-                    "--volume", "--bind", "--dev-bind", "-v"}):
+        if key in {"--network", "--pid", "--ipc"} and value == "host":
+            return "sandbox_command contains a dangerous isolation flag"
+        if key == "--user" and value in {"root", "0"}:
+            return "sandbox_command contains a dangerous isolation flag"
+        if key == "--privileged" and value not in {"false", "0", "no"}:
+            return "sandbox_command contains a dangerous isolation flag"
+        if key == "--cap-add" and value == "all":
+            return "sandbox_command contains a dangerous isolation flag"
+        if key in {"--volume", "--bind", "--dev-bind", "-v", "--mount"} \
+                and _root_mount(value):
             return "sandbox_command must not mount the host root filesystem"
     return None
 

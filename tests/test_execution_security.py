@@ -79,15 +79,17 @@ class ExecutionSecurityTests(unittest.TestCase):
                             for error in config.execution_security_errors()))
 
     def test_opencode_approval_mode_is_rejected(self):
-        config.AUTH_MODE = "thread"
-        config.AGENT = "opencode"
-        config.AGENT_ENABLED = True
-        config.TERMINAL_ENABLED = False
-        config.AGENT_APPROVAL_MODE = "strict"
-        config.OPENCODE_AUTO_APPROVE = False
-        config.SANDBOX_COMMAND = ("docker", "--network", "none")
-        self.assertTrue(any("unsupported with OpenCode" in error
-                            for error in config.execution_security_errors()))
+        for mode in ("confirm", "strict"):
+            with self.subTest(mode=mode):
+                config.AUTH_MODE = "thread"
+                config.AGENT = "opencode"
+                config.AGENT_ENABLED = True
+                config.TERMINAL_ENABLED = False
+                config.AGENT_APPROVAL_MODE = mode
+                config.OPENCODE_AUTO_APPROVE = False
+                config.SANDBOX_COMMAND = ("docker", "--network", "none")
+                self.assertTrue(any("unsupported with OpenCode" in error
+                                    for error in config.execution_security_errors()))
 
     def test_opencode_args_auto_is_rejected_and_filtered(self):
         config.AUTH_MODE = "thread"
@@ -131,9 +133,36 @@ class ExecutionSecurityTests(unittest.TestCase):
                 procutil.sandbox_wrap(["echo", "hello"])
 
     def test_dangerous_sandbox_flags_are_rejected(self):
-        procutil.SANDBOX_COMMAND = ("docker", "--privileged")
-        with self.assertRaises(RuntimeError):
-            procutil.sandbox_wrap(["echo", "hello"])
+        commands = [
+            ("docker", "--privileged"),
+            ("docker", "--privileged=true"),
+            ("docker", "--network", "host"),
+            ("docker", "--network=host"),
+            ("docker", "--user", "root"),
+            ("docker", "--user=root"),
+            ("docker", "--volume", "/:/"),
+            ("docker", "-v", "/:/host"),
+            ("docker", "--volume=/:/host"),
+            ("docker", "--mount", "type=bind,src=/,dst=/"),
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                procutil.SANDBOX_COMMAND = command
+                with self.assertRaises(RuntimeError):
+                    procutil.sandbox_wrap(["echo", "hello"])
+
+    def test_safe_sandbox_flag_forms_are_allowed(self):
+        for command in (
+            ("docker", "--network", "none"),
+            ("docker", "--user", "1000"),
+            ("docker", "--privileged=false"),
+        ):
+            with self.subTest(command=command):
+                procutil.SANDBOX_COMMAND = command
+                self.assertEqual(
+                    procutil.sandbox_wrap(["echo", "hello"]),
+                    [*command, "echo", "hello"],
+                )
 
     def test_sandbox_env_uses_allowlist_and_private_home(self):
         sensitive = {
