@@ -57,7 +57,10 @@ class AuthModeTests(unittest.TestCase):
         auth, _ = command_auth.authenticate(
             msg, "t-off", SENDER, "hello", "subject", "<root>", "off", "", [], 3600)
         self.assertEqual(auth["mode"], "off")
-        self.assertTrue(command_auth.has_scope(auth, "terminal"))
+        self.assertTrue(command_auth.has_scope(auth, "local"))
+        self.assertFalse(command_auth.has_scope(auth, "agent"))
+        self.assertFalse(command_auth.has_scope(auth, "terminal"))
+        self.assertFalse(command_auth.has_scope(auth, "browse"))
 
         self.assertEqual(command_auth.authenticate(
             msg, "t-shared", SENDER, "hello", "subject", "<root>",
@@ -109,6 +112,7 @@ class AuthModeTests(unittest.TestCase):
         auth, _ = command_auth.authenticate(
             msg, "t-scope", SENDER, "run " + token, "subject", "<root>",
             "thread", "", records, 3600)
+        self.assertTrue(command_auth.has_scope(auth, "local"))
         self.assertTrue(command_auth.has_scope(auth, "agent"))
         self.assertFalse(command_auth.has_scope(auth, "terminal"))
         self.assertFalse(command_auth.has_scope(auth, "browse"))

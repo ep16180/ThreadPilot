@@ -36,22 +36,21 @@ _HEAD = MAX_OUTPUT * 2 // 3
 _TAIL = MAX_OUTPUT - _HEAD
 
 # environment whitelist: terminal commands must not inherit daemon-env secrets
-_ENV_KEYS = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-             "TMPDIR", "TMP", "TEMP", "SSH_AUTH_SOCK")
+_ENV_KEYS = ("USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
+             "TMPDIR", "TMP", "TEMP")
 _ENV_PATH_EXTRAS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin",
                     os.path.expanduser("~/.opencode/bin"))
 
 
-def terminal_env():
-    """Minimal env for terminal commands: whitelisted non-secret vars plus a
-    PATH that includes the usual user-bin locations (launchd gives the daemon
-    a minimal PATH, and terminal users expect brew/opencode tools)."""
+def terminal_env(cwd=None):
+    """Minimal env for terminal commands, with no inherited home or SSH agent."""
     env = {k: os.environ[k] for k in _ENV_KEYS if k in os.environ}
     parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     for extra in _ENV_PATH_EXTRAS:
         if extra not in parts:
             parts.append(extra)
     env["PATH"] = os.pathsep.join(parts)
+    env["HOME"] = str(procutil.sandbox_home(cwd))
     return env
 
 
@@ -67,11 +66,13 @@ def run_command(command, cwd=None, timeout=None, stop_event=None):
     deadline hits — then the whole group is killed and the reply is bounded.
     """
     timeout = int(timeout or TIMEOUT)
+    workdir = str(cwd or AGENT_CWD)
+    procutil.ensure_sandbox_home(workdir)
     proc = subprocess.Popen(
-        [SHELL_BIN, "-c", str(command)],
-        cwd=str(cwd or AGENT_CWD), stdin=subprocess.DEVNULL,
+        procutil.sandbox_wrap([SHELL_BIN, "-c", str(command)]),
+        cwd=workdir, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=True, env=terminal_env())
+        start_new_session=True, env=terminal_env(workdir))
     buf = {"total": 0, "head": b"", "tail": b""}
     buf_lock = threading.Lock()
 

@@ -9,8 +9,48 @@ import os
 import selectors
 import signal
 import time
+from pathlib import Path
+
+from core.config import AGENT_CWD, SANDBOX_COMMAND
 
 log = logging.getLogger("email-agent")
+
+
+def sandbox_home(cwd=None):
+    """Return a dedicated home directory inside the agent workspace."""
+    return Path(cwd or AGENT_CWD).expanduser() / ".sandbox-home"
+
+
+def ensure_sandbox_home(cwd=None):
+    home = sandbox_home(cwd)
+    home.mkdir(parents=True, exist_ok=True)
+    os.chmod(home, 0o700)
+    return home
+
+
+def sandbox_wrap(args):
+    """Prefix an agent/terminal command with the required isolation wrapper."""
+    if not SANDBOX_COMMAND:
+        raise RuntimeError(
+            "sandbox_command is required before agent or terminal execution")
+    return [*SANDBOX_COMMAND, *[str(arg) for arg in args]]
+
+
+_SENSITIVE_ENV_KEYS = {
+    "SSH_AUTH_SOCK", "SSH_AGENT_PID",
+    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID",
+    "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
+}
+
+
+def sandbox_env():
+    """Return a subprocess environment without SSH-agent or credential access."""
+    env = dict(os.environ)
+    for key in _SENSITIVE_ENV_KEYS:
+        env.pop(key, None)
+    env["HOME"] = str(ensure_sandbox_home())
+    return env
 
 
 def kill_group(proc):

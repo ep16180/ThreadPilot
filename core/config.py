@@ -36,8 +36,8 @@ DEFAULTS = {
     "from_address": None,        # optional; Gmail fills the authenticated sender if unset
     "poll_seconds": 10,
     "agent": "qwen",             # qwen | opencode — which CLI backend runs the agent
-    "agent_enabled": True,       # false: normal messages get a notice, no agent run
-    "terminal_enabled": True,    # false: /terminal enter refused, commands never run
+    "agent_enabled": False,      # enable only with strong auth and sandbox_command
+    "terminal_enabled": False,   # enable only with strong auth and sandbox_command
     "agent_cwd": "~/email-agent-workspace",
     "permission_mode": "bypass_permissions",
     "qwen_bin": "qwen",
@@ -46,7 +46,8 @@ DEFAULTS = {
     "opencode_model": None,      # optional provider/model override (e.g. anthropic/claude-sonnet-4-5)
     "opencode_args": [],         # extra CLI args appended to every opencode run
     "opencode_timeout": None,    # agent-run timeout; defaults to qwen_timeout
-    "opencode_auto_approve": True,  # pass --auto: auto-approve permissions not explicitly denied
+    "opencode_auto_approve": False,  # email runs never pass --auto
+    "sandbox_command": [],       # required prefix for agent/terminal processes
     "terminal_timeout": 120,     # seconds a /terminal-mode command may run;
                                  # afterwards the whole process group is killed
     "max_cost_per_run": None,     # optional global hard cap per agent run
@@ -161,6 +162,11 @@ def load_config(path=None):
     if auth_mode not in ("off", "shared", "thread", "strict"):
         raise SystemExit("config.json: auth_mode must be off, shared, thread, or strict")
     cfg["auth_mode"] = auth_mode
+    sandbox = cfg.get("sandbox_command") or []
+    if (not isinstance(sandbox, list)
+            or any(not isinstance(part, str) or not part.strip() for part in sandbox)):
+        raise SystemExit("config.json: sandbox_command must be a list of non-empty strings")
+    cfg["sandbox_command"] = sandbox
     if auth_mode == "shared" and not str(cfg.get("command_token") or "").strip():
         raise SystemExit("config.json: auth_mode=shared requires command_token")
     try:
@@ -278,6 +284,7 @@ APPROVAL_TOOLS = [str(t) for t in CFG["approval_tools"]]
 APPROVAL_TIMEOUT = int(CFG["approval_timeout"])
 OPENCODE_TIMEOUT = int(CFG["opencode_timeout"] or CFG["qwen_timeout"])
 OPENCODE_AUTO_APPROVE = _as_bool(CFG["opencode_auto_approve"])
+SANDBOX_COMMAND = tuple(CFG.get("sandbox_command") or [])
 TERMINAL_TIMEOUT = int(CFG.get("terminal_timeout") or 120)
 MAX_COST_PER_RUN = CFG["max_cost_per_run"]
 MAX_TOKENS_PER_RUN = CFG["max_tokens_per_run"]
@@ -309,3 +316,20 @@ BROWSER_ALLOWED_HOSTS = tuple(CFG["browser_allowed_hosts"])
 BROWSER_TIMEOUT = int(CFG["browser_timeout_seconds"])
 BROWSER_FULL_PAGE = _as_bool(CFG["browser_full_page"])
 BROWSER_MAX_SCREENSHOT_BYTES = int(CFG["browser_max_screenshot_bytes"])
+
+
+def execution_security_errors():
+    """Return startup errors for insecure agent/terminal execution settings."""
+    errors = []
+    if AUTH_MODE == "off" and (AGENT_ENABLED or TERMINAL_ENABLED):
+        errors.append(
+            "auth_mode=off cannot be used with agent or terminal execution; "
+            "choose shared, thread, or strict")
+    if AGENT == "opencode" and AGENT_ENABLED and OPENCODE_AUTO_APPROVE:
+        errors.append(
+            "opencode_auto_approve must be false for email-driven agent runs")
+    if (AGENT_ENABLED or TERMINAL_ENABLED) and not SANDBOX_COMMAND:
+        errors.append(
+            "sandbox_command is required for agent or terminal execution; "
+            "configure an approved isolation wrapper or disable both features")
+    return errors

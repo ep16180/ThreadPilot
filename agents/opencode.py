@@ -49,6 +49,11 @@ def run_agent(prompt, session_id, resume, attachments=(), on_event=None, title=N
 
 # ---------- opencode subprocess ----------
 
+def _run(args, **kwargs):
+    kwargs.setdefault("env", procutil.sandbox_env())
+    return subprocess.run(procutil.sandbox_wrap(args), **kwargs)
+
+
 def session_title(title):
     # one line, bounded — the session list stays scannable
     return (" ".join(str(title or "").split()) or "email-agent")[:80]
@@ -64,7 +69,7 @@ def list_sessions(limit=50):
     """
     args = [OPENCODE_BIN, "session", "list", "--format", "json",
             "-n", str(max(1, int(limit)))]
-    proc = subprocess.run(args, capture_output=True, text=True, timeout=30,
+    proc = _run(args, capture_output=True, text=True, timeout=30,
                           cwd=AGENT_CWD)
     if proc.returncode != 0:
         raise RuntimeError("opencode session list failed: "
@@ -106,7 +111,7 @@ def list_agents():
     hidden maintenance agents — callers decide what to show/allow. Raises
     RuntimeError on CLI failure.
     """
-    proc = subprocess.run([OPENCODE_BIN, "debug", "agents"],
+    proc = _run([OPENCODE_BIN, "debug", "agents"],
                           capture_output=True, text=True, timeout=30,
                           cwd=AGENT_CWD)
     if proc.returncode != 0:
@@ -137,7 +142,7 @@ def list_models():
 
     Returns a de-duplicated list in CLI order; raises on CLI failure.
     """
-    proc = subprocess.run([OPENCODE_BIN, "models"],
+    proc = _run([OPENCODE_BIN, "models"],
                           capture_output=True, text=True, timeout=30,
                           cwd=AGENT_CWD)
     if proc.returncode != 0:
@@ -170,7 +175,7 @@ def opencode_config_model():
     on any failure — callers treat it as "opencode default unknown".
     """
     try:
-        proc = subprocess.run([OPENCODE_BIN, "debug", "config"],
+        proc = _run([OPENCODE_BIN, "debug", "config"],
                               capture_output=True, text=True, timeout=15,
                               cwd=AGENT_CWD)
         if proc.returncode != 0:
@@ -205,7 +210,7 @@ def delete_session(session_id):
     sid = str(session_id or "")
     if not _SESSION_ID_RE.fullmatch(sid):
         raise RuntimeError(f"invalid session id: {sid[:80]!r}")
-    proc = subprocess.run([OPENCODE_BIN, "session", "delete", sid],
+    proc = _run([OPENCODE_BIN, "session", "delete", sid],
                           capture_output=True, text=True, timeout=30,
                           cwd=AGENT_CWD)
     if proc.returncode != 0:
@@ -223,8 +228,8 @@ def build_args(session_id, attachments=(), title=None, agent=None, model=None):
         raise ValueError(f"invalid model override: {effective_model!r}")
     base = [OPENCODE_BIN, "run", "--format", "json",
             "--session", session_id, "--title", session_title(title)]
-    if OPENCODE_AUTO_APPROVE:
-        base.append("--auto")
+    # Email-driven runs never pass --auto: headless clients cannot answer
+    # permission prompts, and auto-approve would bypass email approval gates.
     if effective_model:
         base += ["--model", str(effective_model)]
     if agent:
@@ -387,9 +392,9 @@ def _run_opencode(prompt, session_id, resume, attachments=(), on_event=None,
     args = build_args(session_id, attachments, title=title, agent=agent,
                       model=model) + [_prompt_arg(prompt)]
     proc = subprocess.Popen(
-        args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, cwd=AGENT_CWD,
-        start_new_session=True)
+        procutil.sandbox_wrap(args), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=AGENT_CWD,
+        env=procutil.sandbox_env(), start_new_session=True)
     text = _consume_stream(proc, on_event, stop_event=stop_event)
     if text is not None:
         # "" means the run was stopped by user request — not a failure to retry

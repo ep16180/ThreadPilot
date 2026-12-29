@@ -239,6 +239,7 @@ select_features() {
   log "====================="
   log "Core features included: AI agent, terminal mode, approvals, budgets,"
   log "sessions, rich email, and the admin panel."
+  log "Agent and terminal start disabled until sandbox_command is configured."
   log "Choose optional components to install (comma-separated numbers):"
   log "  1) Core app + Python dependencies (required)"
   log "  2) Browser capture (/browse) — Chromium"
@@ -335,6 +336,7 @@ if [ ! -f config.json ]; then
   ALLOWED_SENDERS="$ALLOWED_SENDERS" FROM_ADDRESS="${FROM_ADDRESS:-}" .venv/bin/python - <<'PY'
 import json
 import os
+import secrets
 path = "config.json"
 with open(path) as f:
     cfg = json.load(f)
@@ -343,7 +345,12 @@ if not senders or any("@" not in s for s in senders):
     raise SystemExit("Allowed sender email is required")
 cfg["allowed_senders"] = senders
 cfg["from_address"] = os.environ.get("FROM_ADDRESS") or None
-cfg["auth_mode"] = "off"
+cfg["auth_mode"] = "thread"
+if not cfg.get("command_token"):
+    cfg["command_token"] = secrets.token_urlsafe(32)
+cfg["agent_enabled"] = False
+cfg["terminal_enabled"] = False
+cfg["opencode_auto_approve"] = False
 tmp = path + ".tmp"
 with open(tmp, "w") as f:
     json.dump(cfg, f, indent=2)
@@ -378,7 +385,7 @@ if [ ! -f token.json ] && [ "$SKIP_AUTH" != "1" ]; then
   .venv/bin/python core/auth.py
 fi
 
-.venv/bin/python -c 'from core import config; assert config.ALLOWED_SENDERS, "allowed_senders is empty"; print("==> Config valid; auth_mode=" + config.AUTH_MODE)'
+.venv/bin/python -c 'from core import config; assert config.ALLOWED_SENDERS, "allowed_senders is empty"; errors = config.execution_security_errors(); assert not errors, "; ".join(errors); print("==> Config valid; auth_mode=" + config.AUTH_MODE)'
 
 if [ "$SKIP_SERVICE" = "1" ]; then
   log "==> Skipping service installation (SKIP_SERVICE=1)"

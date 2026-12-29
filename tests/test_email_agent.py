@@ -20,7 +20,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agents import approvals as agent_approvals
-from agents import dispatch, opencode, qwen
+from agents import commands as cmd_mod
+from agents import dispatch, opencode, qwen, procutil
+from core import command_auth as _command_auth
 from core import config as core_config
 from core import gmail as core_gmail
 from core import parse as core_parse
@@ -44,6 +46,21 @@ core_config.AUTH_MODE = "off"
 dispatch.AUTH_MODE = "off"
 agent_approvals.AUTH_MODE = "off"
 core_gmail.AUTH_MODE = "off"
+core_config.AGENT_ENABLED = True
+core_config.TERMINAL_ENABLED = True
+core_config.SANDBOX_COMMAND = ("test-sandbox",)
+dispatch.AGENT_ENABLED = True
+dispatch.TERMINAL_ENABLED = True
+dispatch.APPROVAL_MODE = "off"
+dispatch.TERMINAL_APPROVAL_MODE = "off"
+dispatch.SANDBOX_COMMAND = ("test-sandbox",)
+cmd_mod.TERMINAL_ENABLED = True
+# Legacy suite fixtures use an explicit test authorization and no-op sandbox
+# wrapper. Production scope and sandbox checks are tested separately.
+_PROCUTIL_TMP = tempfile.TemporaryDirectory()
+procutil.AGENT_CWD = _PROCUTIL_TMP.name
+procutil.sandbox_wrap = lambda args: args
+_command_auth.has_scope = lambda authorization, scope: True
 
 PASS, FAIL = 0, 0
 def check(name, cond, detail=""):
@@ -546,8 +563,7 @@ check("session passed through", "--session" in args
       and args[args.index("--session") + 1] == "ses_x", str(args))
 check("attachment passed as --file", "--file" in args
       and args[args.index("--file") + 1] == "/tmp/a.txt", str(args))
-check("--auto matches config flag", ("--auto" in args) == opencode.OPENCODE_AUTO_APPROVE,
-      str(args))
+check("--auto never used for email runs", "--auto" not in args, str(args))
 check("default title", args[args.index("--title") + 1] == "email-agent", str(args))
 t_args = opencode.build_args("ses_y", title="email: oc   Test\n1")
 check("title from dispatch", t_args[t_args.index("--title") + 1] == "email: oc Test 1",
@@ -649,7 +665,7 @@ except SystemExit:
     check("_as_bool rejects junk", True)
 check("opencode defaults",
       core_config.DEFAULTS["opencode_bin"] == "opencode"
-      and core_config.DEFAULTS["opencode_auto_approve"] is True
+      and core_config.DEFAULTS["opencode_auto_approve"] is False
       and core_config.DEFAULTS["opencode_model"] is None
       and core_config.DEFAULTS["opencode_timeout"] is None,
       str({k: v for k, v in core_config.DEFAULTS.items() if k.startswith("opencode")}))
@@ -3476,9 +3492,9 @@ with tempfile.TemporaryDirectory() as tdLC:
 check("approval modes default off",
       core_config.DEFAULTS["agent_approval_mode"] == "off"
       and core_config.DEFAULTS["terminal_approval_mode"] == "off")
-check("agent/terminal enabled by default",
-      core_config.DEFAULTS["agent_enabled"] is True
-      and core_config.DEFAULTS["terminal_enabled"] is True)
+check("agent/terminal disabled by default",
+      core_config.DEFAULTS["agent_enabled"] is False
+      and core_config.DEFAULTS["terminal_enabled"] is False)
 with tempfile.TemporaryDirectory() as tdL:
     cfg_path = Path(tdL) / "config.json"
     cfg_path.write_text(json.dumps({"approval_mode": "confirm"}))

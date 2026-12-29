@@ -118,7 +118,8 @@ optional Chromium, scaffolds `config.json`,
 and guides Google OAuth and service setup. It preserves existing configuration files and
 requires no extra TUI packages.
 
-For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
+New installations generate a 256-bit enrollment token and leave agent and terminal
+execution disabled until `sandbox_command` is configured. For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
 `SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. Noninteractive mode never
 launches browser OAuth; provide `token.json` or set `SKIP_AUTH=1`. The agent CLI (Qwen
 Code or OpenCode) must already be installed and authenticated; the installer checks for
@@ -167,8 +168,8 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `from_address` | `null` | Optional explicit `From:` header. Leave `null` and Gmail uses the authenticated mailbox. |
 | `poll_seconds` | `10` | Poll interval. Even 5s is negligible against Gmail API quota (see below). |
 | `agent` | `"qwen"` | `"qwen"` \| `"opencode"` — which CLI backend runs the agent. See [Agent backends](#agent-backends). |
-| `agent_enabled` | `true` | `false` disables AI agent execution — normal messages get a notice instead of an agent run (reply commands still work locally; terminal shell commands are governed separately by `terminal_enabled`). |
-| `terminal_enabled` | `true` | `false` disables terminal mode entirely — `/terminal enter` is refused and terminal commands never run, even for threads already in terminal mode. |
+| `agent_enabled` | `false` | Enables AI agent execution only with strong authentication and a configured `sandbox_command`. |
+| `terminal_enabled` | `false` | Enables terminal mode only with strong authentication and a configured `sandbox_command`. |
 | `agent_cwd` | `~/email-agent-workspace` | Working directory for agent runs. |
 | `permission_mode` | `bypass_permissions` | qwen permission mode for headless runs. See [Security](#security). |
 | `qwen_bin` | `qwen` | Path/name of the qwen binary (resolved via `PATH`). |
@@ -181,12 +182,13 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `opencode_model` | `null` | Optional model override in `provider/model` form (e.g. `anthropic/claude-sonnet-4-5`). |
 | `opencode_args` | `[]` | Extra CLI args appended to every `opencode run` invocation. |
 | `opencode_timeout` | `null` | Seconds before a stuck opencode run is killed. Defaults to `qwen_timeout`. Note: the opencode *server-side* run can continue after the client is killed — only the CLI process is terminated. |
-| `opencode_auto_approve` | `true` | Pass `--auto` to opencode: auto-approve permissions not explicitly denied. See [Security](#security). |
+| `opencode_auto_approve` | `false` | Deprecated for email runs; `--auto` is never passed because headless clients cannot answer permission prompts. |
+| `sandbox_command` | `[]` | Required command prefix for agent and terminal processes. Empty disables those execution paths until an approved isolation wrapper is configured. |
 | `terminal_timeout` | `120` | Seconds a `/terminal`-mode command may run before the whole process group is killed. |
 | `max_cost_per_run` | `null` | Optional global hard cap on reported cost per agent run; `null` disables it. Thread `/budget` overrides cannot exceed this cap. |
 | `max_tokens_per_run` | `null` | Optional global hard cap on total input + output tokens per agent run; `null` disables it. |
 | `max_tool_calls_per_run` | `null` | Optional global hard cap on tool calls per agent run; `null` disables it. |
-| `auth_mode` | `"off"` | `"off"` \| `"shared"` \| `"thread"` \| `"strict"` — selects no credential, per-message shared secret, per-thread capabilities, or DKIM strict authentication. |
+| `auth_mode` | `"off"` | `"off"` allows only local read-only commands. Agent, terminal, browse, and approval actions require `shared`, `thread`, or `strict`. |
 | `command_tokens` | `[]` | Per-sender hashed 256-bit enrollment credentials with `agent`, `terminal`, and `browse` scopes. Used by `thread` and `strict` modes. |
 | `command_auth_ttl_seconds` | `2592000` | Per-thread capability lifetime in thread/strict modes (default 30 days; 1 hour to 365 days). |
 | `command_token` | `null` | Shared-mode secret required in every email. In thread mode it can also serve as a legacy enrollment key. |
@@ -216,6 +218,10 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `browser_full_page` | `false` | Capture the full page instead of only the viewport. Large page dimensions and screenshot bytes are capped. |
 | `browser_artifact_dir` | `""` | Screenshot directory; defaults to `<agent_cwd>/.browser` and must be a dedicated subdirectory of `agent_cwd`. |
 | `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 3 MiB, matching the inline-image validator. |
+
+Agent and terminal execution are disabled by default. To enable them, choose a secure
+`auth_mode` and set `sandbox_command` to an approved isolation wrapper. The daemon refuses
+to start agent or terminal execution with insecure settings.
 
 ### Generate a command token
 
@@ -611,10 +617,9 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   cookies, strict URL/redirect/network filtering, and no agent tools. Webpage text is
   untrusted data. Local/private targets require explicit opt-in and host allowlisting;
   use OS isolation as well when browsing untrusted applications.
-- **Terminal mode is the allowlisted sender's shell.** `/terminal` turns the thread into a
-  remote console: the sender can run any command your user account can, with no AI filter
-  in between — the same trust level as the agent backends' `--auto` defaults, reachable
-  without prompting the agent. Only `/terminal exit` (or a deleted thread mapping) ends it.
+- **Terminal mode is a sandboxed shell.** `/terminal` requires strong authentication and
+  a configured `sandbox_command`. Subprocesses use a dedicated home directory and do not
+  inherit `SSH_AUTH_SOCK`. Only `/terminal exit` (or a deleted thread mapping) ends it.
   With `terminal_approval_mode: "strict"` every command instead waits for an email YES
   first (fail-closed on timeout). Terminal output capture is bounded in memory
   (head+tail, 64 KB kept); a command can still detach children with `setsid`, which
@@ -626,17 +631,17 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   capability; in `strict` mode DKIM is also required. Credentials are removed before
   they reach the agent, terminal commands, or logs. Put a required token in the
   **subject** for HTML-only emails (which have no readable body).
-- **Write isolation is a deliberate choice.** With qwen's default `bypass_permissions` — or
-  opencode's default `opencode_auto_approve: true` (`--auto`) — the agent can do anything
-  your user account can; `agent_cwd` is a convention, **not a sandbox** (the daemon logs a
-  startup warning when either is active). Options, in rough order of isolation:
+- **Write isolation is required.** Agent and terminal execution are disabled by default.
+  `auth_mode=off` permits only local read-only commands. Enabling either requires
+  `shared`, `thread`, or `strict` authentication and a nonempty `sandbox_command`.
+  OpenCode `--auto` is never used for email-driven runs. Options, in rough order of isolation:
 
   | Option | Isolation | Cost |
   |---|---|---|
   | `agent_approval_mode: "strict"` (qwen backend) | human-in-the-loop for gated tools | each gated tool call waits for an email YES/NO; blocked on timeout |
   | `terminal_approval_mode: "strict"` (any backend) | human-in-the-loop for shell commands | each terminal command waits for an email YES/NO; not executed on deny/timeout |
   | opencode `permissions` config | human-in-the-loop via opencode's own rules | headless runs can't answer prompts, so gated tools fail unless auto-approved |
-  | `bypass_permissions` / `--auto` (defaults) | none beyond the user account | none; fully capable agent |
+  | `sandbox_command` | required isolation wrapper | agent and terminal cannot start until configured |
   | `permission_mode: "accept_edits"` (qwen) | auto-approves file edits, still asks for shell/etc. | in `-p` mode nothing can answer prompts, so tool-using tasks will stall/fail |
   | Daemon on a dedicated machine / VM / remote host | full OS boundary | the agent runs *there*, not on your main machine; point `qwen_bin`/`opencode_bin`/`agent_cwd` at it |
   | Container (Docker) around the whole daemon+agent setup | filesystem/process boundary | most setup work; mount only the workspace you want the agent to see |

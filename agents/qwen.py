@@ -69,8 +69,9 @@ def parse_qwen_output(stdout):
 
 def _run_stream(args, prompt, on_event=None):
     """Run a stream-json command, logging actions live (helper entrypoint)."""
-    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True,
+    proc = subprocess.Popen(procutil.sandbox_wrap(args), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=procutil.sandbox_env(),
                             start_new_session=True)  # own group: watchdog can
     return _consume_stream(proc, prompt, on_event)   # kill the group safely
 
@@ -286,13 +287,17 @@ def write_approval_settings():
     # files and would treat this config as a bogus approval request
     path = ROOT / "approval_settings.json"
     path.write_text(json.dumps(settings))
+    path.chmod(0o600)
     return path
 
 
 def _approval_env():
-    return {**os.environ,
-            "EMAIL_AGENT_APPROVALS_DIR": str(APPROVALS_DIR),
-            "EMAIL_AGENT_APPROVAL_TIMEOUT": str(APPROVAL_TIMEOUT)}
+    env = procutil.sandbox_env()
+    env.update({
+        "EMAIL_AGENT_APPROVALS_DIR": str(APPROVALS_DIR),
+        "EMAIL_AGENT_APPROVAL_TIMEOUT": str(APPROVAL_TIMEOUT),
+    })
+    return env
 
 
 def run_qwen(prompt, session_id, resume, attachments=(), on_event=None,
@@ -304,13 +309,13 @@ def run_qwen(prompt, session_id, resume, attachments=(), on_event=None,
     for path in attachments:
         base += ["--attachment", str(path)]
     sid_args = ["--resume", session_id] if resume else ["--session-id", session_id]
-    env = None
+    env = procutil.sandbox_env()
     if AGENT_APPROVAL_MODE in ("confirm", "strict"):
         base += ["--settings", str(write_approval_settings())]
         env = _approval_env()
 
     proc = subprocess.Popen(
-        base + ["--output-format", "stream-json"] + sid_args,
+        procutil.sandbox_wrap(base + ["--output-format", "stream-json"] + sid_args),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env=env, start_new_session=True)
     text = _consume_stream(proc, prompt, on_event, stop_event=stop_event)
@@ -321,9 +326,9 @@ def run_qwen(prompt, session_id, resume, attachments=(), on_event=None,
     log.warning("stream-json produced no result; falling back to json format")
 
     args = base + ["--output-format", "json"] + sid_args
-    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, env=env,
-                            start_new_session=True)
+    proc = subprocess.Popen(procutil.sandbox_wrap(args), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env, start_new_session=True)
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=QWEN_TIMEOUT)
     except subprocess.TimeoutExpired:

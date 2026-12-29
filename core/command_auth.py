@@ -13,12 +13,13 @@ def authenticate(msg, thread_id, sender, body, subject, root_message_id,
                  mode, shared_token, records, ttl_seconds):
     """Return ``(authorization, presented_token)`` or ``(None, None)``."""
     if mode == "off":
-        return {"mode": "off", "scopes": list(command_tokens.SCOPES)}, None
+        return {"mode": "off", "scopes": ["local"]}, None
     if mode == "shared":
         if not shared_token or not parse.message_has_token(
                 body, subject, shared_token):
             return None, None
-        return {"mode": "shared", "scopes": list(command_tokens.SCOPES)}, shared_token
+        return {"mode": "shared",
+                "scopes": ["local", *command_tokens.SCOPES]}, shared_token
     if mode in ("thread", "strict"):
         authorization, _, presented = authorizations.authenticate(
             msg, thread_id, sender, records, body, subject, root_message_id,
@@ -43,11 +44,13 @@ def strip_credentials(body, subject, mode, shared_token, records):
 
 
 def has_scope(authorization, scope):
-    """Off/shared modes allow all features; thread/strict enforce scopes."""
+    """Check a command scope; local read-only commands need no credential."""
     if authorization is None:
         return False
-    if authorization.get("mode") in ("off", "shared"):
+    if scope == "local":
         return True
+    if authorization.get("mode") in ("off", "shared"):
+        return scope in (authorization.get("scopes") or [])
     return scope in (authorization.get("scopes") or [])
 
 

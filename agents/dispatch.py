@@ -71,7 +71,8 @@ from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          FAILED_LABEL, FROM_ADDRESS, MAX_SEND_ATTEMPTS,
                          PANEL_URL, PROCESSED_LABEL, PROGRESS_UPDATES,
                          PROGRESS_BATCH_EVENTS, PROGRESS_FLUSH_SECONDS,
-                         SIGNATURE_SUFFIX, STATUS_LABELS, TERMINAL_APPROVAL_MODE,
+                         SANDBOX_COMMAND, SIGNATURE_SUFFIX, STATUS_LABELS,
+                         TERMINAL_APPROVAL_MODE,
                          TERMINAL_APPROVAL_TIMEOUT, TERMINAL_ENABLED)
 from core.fsutil import write_private
 from pathlib import Path
@@ -671,6 +672,13 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
         _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
                        msg_id_header, references, plain, html_body, pending_store)
 
+    def _sandbox_notice():
+        plain, html_body = tui.render_plain_notice(
+            "agent/terminal execution requires a configured sandbox_command; "
+            "nothing was executed")
+        _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
+                       msg_id_header, references, plain, html_body, pending_store)
+
     # Reply commands (/status, /sessions, ...) are answered locally. A
     # leading /command line CHAINS with the text below it: every command line
     # is answered in order, and a non-command remainder falls through to the
@@ -703,7 +711,9 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                 required_scope = "browse"
             elif cmd == "terminal":
                 required_scope = "terminal"
-            elif info.get("terminal") and cmd in ("status", "stop", "new", "tail", "help"):
+            elif cmd in ("status", "sessions", "open", "tail", "help"):
+                required_scope = "local"
+            elif info.get("terminal") and cmd in ("stop", "new"):
                 required_scope = "terminal"
             else:
                 required_scope = "agent"
@@ -752,6 +762,8 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                            msg_id_header, references, plain, html_body,
                            pending_store)
             return
+        if not SANDBOX_COMMAND:
+            return _sandbox_notice()
         # terminal mode: the body is a shell command, not an agent prompt
         _run_terminal(svc, labels, msg_id, sender_addr, subject, thread_id,
                       msg_id_header, references, thread_sessions, body,
@@ -771,6 +783,9 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                        msg_id_header, references, plain, html_body,
                        pending_store)
         return
+
+    if not SANDBOX_COMMAND:
+        return _sandbox_notice()
 
     if thread_id not in thread_sessions:
         thread_sessions[thread_id] = sessions.new_entry(backend.new_session_id(),

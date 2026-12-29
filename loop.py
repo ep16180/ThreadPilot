@@ -142,6 +142,11 @@ def main():
             f"config.json: unknown agent {config.AGENT!r} — "
             f"expected one of {sorted(BACKENDS)}"
         )
+    security_errors = config.execution_security_errors()
+    if security_errors:
+        raise SystemExit(
+            "Security configuration rejected:\n  - " + "\n  - ".join(security_errors)
+        )
     thread_sessions = sessions.load_sessions()
     # PIN the workspace root fd at startup — the trusted moment. Image
     # containment/walks anchor to this inode for the process lifetime, so a
@@ -166,10 +171,8 @@ def main():
                     "not a sandbox — see README 'Security' for isolation options",
                     config.AGENT_CWD)
     if backend.name == "opencode" and opencode.OPENCODE_AUTO_APPROVE:
-        log.warning("opencode_auto_approve=true: runs with --auto, so the agent can "
-                    "read and write anything this user account can; agent_cwd (%s) is "
-                    "a convention, not a sandbox — see README 'Security'",
-                    config.AGENT_CWD)
+        log.warning("opencode_auto_approve=true is deprecated and ignored for "
+                    "email-driven runs; --auto is never passed")
     agent_gated = config.AGENT_APPROVAL_MODE in ("confirm", "strict")
     terminal_gated = config.TERMINAL_APPROVAL_MODE in ("confirm", "strict")
     if agent_gated or terminal_gated:
