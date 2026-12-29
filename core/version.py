@@ -8,15 +8,16 @@ offline-safe — never raises into the poll loop) and:
   - stamps every reply footer with its version,
   - emails the allowlisted senders once when a newer release appears,
   - keeps a reminder line in every reply footer until the update lands,
-  - optionally (config `auto_update`) applies the update itself between
-    poll passes: clean-tree guard, `git pull --ff-only`, pip install of the
-    updated requirements.txt, then exit — the supervisor (launchd
+  - optionally (config `auto_update`) applies an explicitly pinned commit
+    between poll passes: clean-tree guard, fetch + ff-only merge to
+    `update_commit`, pip install of requirements.lock, then exit — the supervisor (launchd
     KeepAlive / systemd Restart=always) restarts it on the new code.
     Requires the service install (services/install-service.sh); a tmux run
     would just die on exit.
 """
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -186,27 +187,66 @@ def _pip_install(req_path):
         raise RuntimeError(f"pip install failed: {proc.stderr.strip()[:200]}")
 
 
-def run_auto_update(root=ROOT, git=None, pip_install=None):
-    """Apply an update in place. Returns True when the working copy changed
-    and the process should exit for the supervisor to restart it; False when
-    already up to date. Raises RuntimeError on any guard failure — the
-    caller then falls back to reminder mode and keeps running.
+def configured_update_commit(root=ROOT):
+    """Read the optional full commit pin from the private config file."""
+    try:
+        cfg = json.loads((Path(root) / "config.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return ""
+    return str(cfg.get("update_commit") or "").strip().lower()
 
-    Guards: clean working tree (no local modifications to tracked files;
-    gitignored runtime state is fine), fast-forward-only pull, deps
-    reinstalled from the updated requirements.txt.
+
+def normalize_update_commit(value):
+    """Return a full Git commit hash, or None for a tag/branch/short hash."""
+    value = str(value or "").strip().lower()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value):
+        return None
+    return value
+
+
+def _path_at_commit(git, pin, path):
+    """Return whether *path* exists in the pinned commit, without merging."""
+    try:
+        git("cat-file", "-e", f"{pin}:{path}")
+        return True
+    except RuntimeError:
+        return False
+
+
+def run_auto_update(root=ROOT, git=None, pip_install=None, expected_commit=None):
+    """Apply only an explicitly pinned commit, then install locked deps.
+
+    Returns True when the working copy changed and the supervisor should
+    restart; False when HEAD already equals the pin. Any missing pin, moving
+    ref, non-fast-forward, dirty tree, or dependency failure raises RuntimeError.
     """
     git = git or (lambda *args: _git(root, *args))
     pip_install = pip_install or _pip_install
     status = git("status", "--porcelain")
     if status.strip():
         raise RuntimeError("working tree not clean; refusing to auto-update")
-    before = git("rev-parse", "HEAD").strip()
-    git("pull", "--ff-only")
-    after = git("rev-parse", "HEAD").strip()
-    if before == after:
-        return False  # tag-only release: nothing to apply
-    req = Path(root) / "requirements.txt"
-    if req.exists():
-        pip_install(str(req))
+    before = git("rev-parse", "HEAD").strip().lower()
+    pin = normalize_update_commit(
+        expected_commit or configured_update_commit(root))
+    if pin is None:
+        raise RuntimeError(
+            "auto-update requires update_commit to be a full 40/64-character "
+            "commit hash; tags and branches are not accepted")
+    # Fetch objects without changing the worktree, then merge only the exact
+    # object ID. A moving branch/tag can never select a different update.
+    git("fetch", "origin")
+    resolved = git("rev-parse", pin + "^{commit}").strip().lower()
+    if resolved != pin:
+        raise RuntimeError("pinned update commit could not be resolved")
+    has_lock = _path_at_commit(git, pin, "requirements.lock")
+    if not has_lock:
+        raise RuntimeError("pinned commit must contain requirements.lock")
+    if before == pin:
+        return False
+    git("merge", "--ff-only", pin)
+    after = git("rev-parse", "HEAD").strip().lower()
+    if after != pin:
+        raise RuntimeError("update did not land on the pinned commit")
+    if has_lock:
+        pip_install(str(Path(root) / "requirements.lock"))
     return True

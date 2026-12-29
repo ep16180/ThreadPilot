@@ -1,5 +1,2 @@
-dkimpy>=1.1
-google-api-python-client>=2.100
-google-auth-oauthlib>=1.2
-google-auth-httplib2>=0.2
-playwright>=1.48,<2
+# Compatibility entry point. The exact, reproducible dependency set lives here.
+-r requirements.lock

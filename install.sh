@@ -5,6 +5,7 @@
 # ALLOWED_SENDERS, FROM_ADDRESS, PYTHON, SKIP_BROWSER, SKIP_AUTH, SKIP_SERVICE,
 # NONINTERACTIVE, FORCE_TUI.
 set -euo pipefail
+umask 077
 
 VERSION="${EMAIL_AGENT_VERSION:-v1.12.1}"
 EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-}"
@@ -82,7 +83,7 @@ tty_read() {
 }
 
 python_ok() {
-  have "$PYTHON" && "$PYTHON" -c 'import sys; raise SystemExit(sys.version_info < (3, 9))' >/dev/null 2>&1
+  have "$PYTHON" && "$PYTHON" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' >/dev/null 2>&1
 }
 
 download() {
@@ -118,7 +119,7 @@ sha256() {
 
 ensure_python() {
   if have "$PYTHON"; then
-    python_ok || die "$PYTHON is older than 3.9; install Python 3.9+ and rerun"
+    python_ok || die "$PYTHON is older than 3.11; install Python 3.11+ and rerun"
     return
   fi
   case "$(uname -s)" in
@@ -146,7 +147,7 @@ ensure_python() {
       ;;
     *) die "Unsupported operating system: $(uname -s)" ;;
   esac
-  python_ok || die "$PYTHON 3.9+ installation failed"
+  python_ok || die "$PYTHON 3.11+ installation failed"
 }
 
 MISSING=()
@@ -190,7 +191,7 @@ check_dependencies() {
   fi
   dep "curl or wget" bash -c 'command -v curl >/dev/null || command -v wget >/dev/null'
   dep "SHA-256 checksum tool" bash -c 'command -v shasum >/dev/null || command -v sha256sum >/dev/null'
-  dep "Python 3.9+ ($PYTHON)" python_ok
+  dep "Python 3.11+ ($PYTHON)" python_ok
   dep "tar" bash -c 'command -v tar >/dev/null'
   dep "awk" bash -c 'command -v awk >/dev/null'
   dep "mktemp" bash -c 'command -v mktemp >/dev/null'
@@ -313,10 +314,10 @@ if [ ! -x .venv/bin/python ]; then
   log "==> Creating Python virtual environment"
   "$PYTHON" -m venv .venv
 fi
-log "==> Installing Python dependencies"
-spinner_start "Installing Python dependencies..."
-.venv/bin/python -m pip install -q --upgrade pip
-.venv/bin/python -m pip install -q -r requirements.txt
+[ -f requirements.lock ] || die "Downloaded installation is missing requirements.lock"
+log "==> Installing locked Python dependencies"
+spinner_start "Installing locked Python dependencies..."
+.venv/bin/python -m pip install -q -r requirements.lock
 spinner_stop
 if [ "$SKIP_BROWSER" != "1" ]; then
   log "==> Installing Chromium for /browse (set SKIP_BROWSER=1 to skip)"
@@ -337,6 +338,7 @@ if [ ! -f config.json ]; then
 import json
 import os
 import secrets
+from core.fsutil import write_private
 path = "config.json"
 with open(path) as f:
     cfg = json.load(f)
@@ -351,16 +353,28 @@ if not cfg.get("command_token"):
 cfg["agent_enabled"] = False
 cfg["terminal_enabled"] = False
 cfg["opencode_auto_approve"] = False
-tmp = path + ".tmp"
-with open(tmp, "w") as f:
-    json.dump(cfg, f, indent=2)
-    f.write("\n")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
-os.chmod(path, 0o600)
+write_private(path, json.dumps(cfg, indent=2) + "\n")
 PY
 fi
 chmod 600 config.json
+for file in credentials.json token.json approval_settings.json; do
+  if [ -e "$file" ]; then chmod 600 "$file"; fi
+done
+if [ -L agent.log ]; then
+  die "refusing to use a symlink as agent.log"
+fi
+if [ -e agent.log ]; then chmod 600 agent.log; fi
+for dir in attachments approvals; do
+  if [ -L "$dir" ]; then
+    die "refusing to use a symlink as $dir"
+  fi
+  if [ -d "$dir" ]; then
+    chmod 700 "$dir"
+    find "$dir" -type f -exec chmod 600 {} +
+  elif [ -e "$dir" ]; then
+    chmod 700 "$dir"
+  fi
+done
 
 if [ ! -f credentials.json ] && [ ! -f token.json ]; then
   log "==> Google Cloud setup required"

@@ -32,6 +32,7 @@ class InstallTests(unittest.TestCase):
         (self.install / "loop.py").write_text("")
         (self.install / "VERSION").write_text("1.11.0\n")
         (self.install / "requirements.txt").write_text("")
+        (self.install / "requirements.lock").write_text("")
         (self.install / "config.json").write_text(json.dumps({
             "allowed_senders": ["sender@example.com"],
             "agent": "opencode",
@@ -136,7 +137,7 @@ exit 0
         for name in (
             "bash", "sh", "env", "tar", "awk", "mktemp", "uname", "tr",
             "shasum", "python3", "cp", "mkdir", "mv", "cat", "chmod",
-            "dirname", "rm", "sleep",
+            "dirname", "rm", "sleep", "find",
         ):
             path = shutil.which(name)
             if path:
@@ -199,6 +200,28 @@ exit 0
         self.assertEqual(cfg["allowed_senders"], ["sender@example.com"])
         self.assertEqual(stat.S_IMODE((self.install / "config.json").stat().st_mode), 0o600)
 
+    def test_existing_sensitive_files_and_dirs_are_tightened(self):
+        for name in ("credentials.json", "token.json", "approval_settings.json"):
+            path = self.install / name
+            path.write_text("{}")
+            path.chmod(0o644)
+        for name in ("attachments", "approvals"):
+            path = self.install / name
+            path.mkdir()
+            path.chmod(0o755)
+            (path / "old-state").write_text("old")
+            (path / "old-state").chmod(0o644)
+        (self.install / "agent.log").write_text("old")
+        (self.install / "agent.log").chmod(0o644)
+        result = self._run(self._env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("credentials.json", "token.json", "approval_settings.json"):
+            self.assertEqual(stat.S_IMODE((self.install / name).stat().st_mode), 0o600)
+        for name in ("attachments", "approvals"):
+            self.assertEqual(stat.S_IMODE((self.install / name).stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((self.install / name / "old-state").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.install / "agent.log").stat().st_mode), 0o600)
+
     def test_checksum_mismatch_is_rejected(self):
         result = self._run(self._env(EMAIL_AGENT_SHA256="0" * 64))
         self.assertNotEqual(result.returncode, 0)
@@ -234,8 +257,8 @@ exit 0
         self._write_executable(self.bin / "python3", "#!/usr/bin/env bash\nexit 1\n")
         result = self._run(self._env(PYTHON="python3"))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("older than 3.9", result.stderr)
-        self.assertIn("✗ Python 3.9+", result.stdout)
+        self.assertIn("older than 3.11", result.stderr)
+        self.assertIn("✗ Python 3.11+", result.stdout)
         self.assertFalse(self.curl_args.exists())
 
     def test_agent_cli_version_is_checked_before_download(self):

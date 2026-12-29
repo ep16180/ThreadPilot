@@ -16,7 +16,6 @@ them as normal conversation after the run finishes.
 import base64
 import json
 import logging
-import os
 import threading
 from email import message_from_bytes
 from email.utils import parseaddr
@@ -26,7 +25,7 @@ from core import command_auth, gmail, parse
 from core.config import (ALLOWED_SENDERS, AUTH_MODE, COMMAND_AUTH_TTL_SECONDS,
                          COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, PROCESSED_LABEL,
                          STATUS_LABELS, UI_LABELS)
-from core.fsutil import write_private
+from core.fsutil import ensure_private_dir, write_private
 
 log = logging.getLogger("email-agent")
 
@@ -63,11 +62,7 @@ class ApprovalsManager:
     # ---- lifecycle ----
 
     def start(self):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(self.dir, 0o700)   # request files can hold tool inputs
-        except OSError:
-            pass
+        ensure_private_dir(self.dir)  # request files can hold tool inputs
         self._seen_msg_ids = self._list_thread_msg_ids()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)

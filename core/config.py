@@ -6,6 +6,7 @@ API knowledge and no agent knowledge live here.
 """
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -70,9 +71,8 @@ DEFAULTS = {
     "update_check": True,        # check the GitHub releases feed for new versions
     "update_check_hours": 24,    # throttle between release checks
     "update_repo": "ep16180/email-to-computer",  # repo whose releases are watched
-    "auto_update": False,        # apply updates in place between poll passes
-                                 # (git pull --ff-only + pip install + exit for
-                                 # supervisor restart; requires the service install)
+    "auto_update": False,        # apply only update_commit between poll passes
+    "update_commit": "",         # full 40/64-character commit hash; required for updates
     "signature_suffix": [],      # trailing sign-off lines (e.g. ["Sincerely,", "Your Name"])
                                  # stripped from the request when a /command line
                                  # chains it; regular messages are untouched.
@@ -96,6 +96,7 @@ DEFAULTS = {
     "email_images": True,        # attach agent-referenced images (```email-image
                                  # fences in the answer) to summary replies as
                                  # inline CID attachments; kill switch
+    "email_remote_images": False, # allow HTTP(S) img src in agent HTML; CID only by default
     "preview_root": "",          # directory the admin panel's /preview endpoint
                                  # serves (default: agent_cwd — the agent workspace)
     "panel_url": "",             # optional URL (http/https) linked from summary
@@ -305,7 +306,9 @@ UPDATE_CHECK = _as_bool(CFG["update_check"])
 UPDATE_CHECK_HOURS = int(CFG["update_check_hours"])
 UPDATE_REPO = str(CFG["update_repo"])
 AUTO_UPDATE = _as_bool(CFG["auto_update"])
+UPDATE_COMMIT = str(CFG.get("update_commit") or "").strip().lower()
 EMAIL_IMAGES = _as_bool(CFG["email_images"])
+EMAIL_REMOTE_IMAGES = _as_bool(CFG["email_remote_images"])
 PREVIEW_ROOT = str(CFG.get("preview_root") or "").strip()
 # scheme validation happens in load_config() (fail at startup, not at render)
 PANEL_URL = str(CFG.get("panel_url") or "").strip()
@@ -392,6 +395,11 @@ def validate_sandbox_command(command=None):
 def execution_security_errors():
     """Return startup errors for insecure agent/terminal execution settings."""
     errors = []
+    if AUTO_UPDATE and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})",
+                                        UPDATE_COMMIT):
+        errors.append(
+            "auto_update requires update_commit to be a full 40/64-character "
+            "commit hash; tags and branches are not accepted")
     if AUTH_MODE == "off" and (AGENT_ENABLED or TERMINAL_ENABLED):
         errors.append(
             "auth_mode=off cannot be used with agent or terminal execution; "

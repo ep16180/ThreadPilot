@@ -21,7 +21,7 @@ class ExecutionSecurityTests(unittest.TestCase):
             for name in (
                 "AUTH_MODE", "AGENT", "AGENT_ENABLED", "TERMINAL_ENABLED",
                 "AGENT_APPROVAL_MODE", "OPENCODE_AUTO_APPROVE",
-                "SANDBOX_COMMAND", "CFG",
+                "SANDBOX_COMMAND", "CFG", "AUTO_UPDATE", "UPDATE_COMMIT",
             )
         }
         self._proc_attrs = {
@@ -106,6 +106,19 @@ class ExecutionSecurityTests(unittest.TestCase):
             args = opencode.build_args("ses_x")
         self.assertNotIn("--auto", args)
         self.assertIn("--foo", args)
+
+    def test_auto_update_requires_full_commit_pin(self):
+        config.AUTH_MODE = "off"
+        config.AGENT_ENABLED = False
+        config.TERMINAL_ENABLED = False
+        config.AGENT_APPROVAL_MODE = "off"
+        config.OPENCODE_AUTO_APPROVE = False
+        config.AUTO_UPDATE = True
+        config.UPDATE_COMMIT = "main"
+        self.assertTrue(any("update_commit" in error
+                            for error in config.execution_security_errors()))
+        config.UPDATE_COMMIT = "a" * 40
+        self.assertEqual(config.execution_security_errors(), [])
 
     def test_disabled_features_do_not_require_sandbox(self):
         config.AUTH_MODE = "off"

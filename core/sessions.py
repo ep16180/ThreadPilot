@@ -20,9 +20,7 @@ def load_sessions():
 
 
 def save_sessions(sessions):
-    tmp = SESSIONS_FILE.with_suffix(".tmp")
-    write_private(tmp, json.dumps(sessions, indent=2))
-    tmp.replace(SESSIONS_FILE)
+    write_private(SESSIONS_FILE, json.dumps(sessions, indent=2))
 
 
 def new_entry(session_id, title=""):

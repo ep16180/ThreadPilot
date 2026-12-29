@@ -3,6 +3,7 @@
 # macOS: launchd (~/Library/LaunchAgents)   Linux: systemd user unit
 # Usage: ./services/install-service.sh [install|uninstall]   (default: install)
 set -euo pipefail
+umask 077
 ACTION="${1:-install}"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PY="$DIR/.venv/bin/python"
@@ -25,6 +26,15 @@ if [ "$ACTION" = "install" ]; then
     [ "${FORCE:-0}" = "1" ] || exit 1
   fi
 fi
+
+if [ -L "$LOG" ]; then
+  echo "ERROR: refusing to use a symlink as the daemon log: $LOG" >&2
+  exit 1
+fi
+if [ ! -e "$LOG" ]; then
+  : > "$LOG"
+fi
+chmod 600 "$LOG"
 
 case "$OS" in
 Darwin)

@@ -24,7 +24,7 @@ throttled per IP.
                            (config preview_root, else agent_cwd)
     POST /api/flags        {"key": value, ...} — whitelisted flags only
     POST /api/daemon/{start,stop,restart}   control the daemon
-    POST /api/update       git pull --ff-only + pip install (then restart)
+    POST /api/update       pinned-commit update + locked deps (then restart)
 
 The panel never sends mail and never runs the agent itself. Its mutating
 actions are limited to: writing whitelisted flags to config.json (atomic,
@@ -65,6 +65,13 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path.cwd()
+# The panel is often executed as ``python admin/panel.py``; make the local
+# standard-library helpers importable without installing the daemon package.
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
+from core import version as core_version
+from core.fsutil import touch_private, write_private
+from core.privacy import PrivacyFormatter
 
 log = logging.getLogger("admin-panel")
 log.setLevel(logging.INFO)  # independent of root config: audit lines always emit
@@ -105,6 +112,7 @@ DEFAULTS = {
     "update_check_hours": 24,
     "update_repo": "ep16180/email-to-computer",
     "auto_update": False,
+    "update_commit": "",
     "signature_suffix": [],
     "agent_approval_mode": "off",
     "terminal_approval_mode": "off",
@@ -420,12 +428,7 @@ def _write_flags_unlocked(root, patch):
         log.info("config flag: %s: %r -> %r", key,
                  current.get(key, DEFAULTS.get(key)), value)
     updated.update(changes)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        json.dump(updated, handle, indent=2)
-        handle.write("\n")
-    os.replace(tmp, path)
+    write_private(path, json.dumps(updated, indent=2) + "\n")
     return changes, None
 
 
@@ -511,7 +514,8 @@ def _spawn_loop(root):
     env = dict(os.environ)
     env["PATH"] = (f"{Path.home()}/.opencode/bin:/opt/homebrew/bin:"
                    f"/usr/local/bin:/usr/bin:/bin")
-    with open(root / "agent.log", "ab") as log:
+    log_path = touch_private(root / "agent.log")
+    with open(log_path, "ab") as log:
         subprocess.Popen([str(py), "loop.py"], cwd=str(root), env=env,
                          stdout=log, stderr=log, start_new_session=True)
 
@@ -639,7 +643,7 @@ def run_daemon_action(action, root, dry_run=False):
 
 
 # ---------------------------------------------------------------------------
-# update (mirrors core/version.py: clean-tree guard, ff-only pull, deps)
+# update (mirrors core/version.py: clean tree, full commit pin, ff-only merge)
 # ---------------------------------------------------------------------------
 
 
@@ -685,41 +689,65 @@ def check_latest_release(root, timeout=8):
 
 
 def run_update(root, dry_run=False):
-    """Apply an update in place: clean-tree guard, `git pull --ff-only`,
-    then pip install of the updated requirements.txt with the daemon's venv.
-    Returns (ok, message, planned). The daemon must be restarted to run the
-    new code (the panel's Restart button, or launchd KeepAlive)."""
+    """Apply the same explicitly pinned update as the daemon.
+
+    Returns (ok, message, planned). No moving branch or tag is accepted, and
+    dependencies are installed from requirements.lock with the daemon venv.
+    """
     root = Path(root)
     venv_py = root / ".venv" / "bin" / "python"
     if not venv_py.exists():
         venv_py = Path(sys.executable)
-    requirements = root / "requirements.txt"
+    requirements = root / "requirements.lock"
+    pin = core_version.normalize_update_commit(
+        core_version.configured_update_commit(root))
     planned = [
         ["git", "-C", str(root), "status", "--porcelain"],
-        ["git", "-C", str(root), "pull", "--ff-only"],
+        ["git", "-C", str(root), "fetch", "origin"],
+        ["git", "-C", str(root), "merge", "--ff-only", pin or "<full-commit-pin>"],
     ]
-    if requirements.exists():
-        planned.append([str(venv_py), "-m", "pip", "install", "-q",
-                        "-r", str(requirements)])
+    if pin is None:
+        return False, ("update requires update_commit to be a full commit "
+                       "hash; tags and branches are not accepted"), planned
+    fetch_result = _run(["git", "-C", str(root), "fetch", "origin"], timeout=120)
+    if fetch_result is None or fetch_result.returncode != 0:
+        return False, "git fetch failed; refusing to update", planned
+    lock_check = ["git", "-C", str(root), "cat-file", "-e",
+                  f"{pin}:requirements.lock"]
+    planned.append(lock_check)
+    # Fetch first so this query describes the pinned commit, not whichever
+    # lockfile happens to be in the working tree or already in the object DB.
+    lock_result = _run(lock_check, timeout=30)
+    if lock_result is None:
+        return False, "git is not available", planned
+    if lock_result.returncode != 0:
+        return False, "pinned commit must contain requirements.lock", planned
+    planned.append([str(venv_py), "-m", "pip", "install", "-q",
+                    "-r", str(requirements)])
     if dry_run:
         return True, "dry-run", planned
 
-    status = _run(planned[0], timeout=30)
-    if status is None:
-        return False, "git is not available", planned
-    if status.stdout.strip():
-        return False, ("working tree not clean; refusing to update "
-                       "(commit or stash local changes first)"), planned
-    pull = _run(planned[1], timeout=120)
-    if pull is None or pull.returncode != 0:
-        err = (pull.stderr or pull.stdout).strip()[:200] if pull else "git failed"
-        return False, f"git pull failed: {err}", planned
-    changed = "Already up to date" not in (pull.stdout or "")
-    if requirements.exists():
-        pip = _run(planned[2], timeout=600)
-        if pip is None or pip.returncode != 0:
-            err = (pip.stderr or pip.stdout).strip()[:200] if pip else "pip failed"
-            return False, f"pip install failed: {err}", planned
+    def git(*args):
+        result = _run(["git", "-C", str(root), *args], timeout=120)
+        if result is None or result.returncode != 0:
+            err = ((result.stderr or result.stdout).strip()[:200]
+                   if result else "git is not available")
+            raise RuntimeError(f"git {' '.join(args)} failed: {err}")
+        return result.stdout
+
+    def pip_install(path):
+        result = _run([str(venv_py), "-m", "pip", "install", "-q",
+                       "-r", path], timeout=600)
+        if result is None or result.returncode != 0:
+            err = ((result.stderr or result.stdout).strip()[:200]
+                   if result else "pip is not available")
+            raise RuntimeError(f"pip install failed: {err}")
+
+    try:
+        changed = core_version.run_auto_update(
+            root=root, git=git, pip_install=pip_install, expected_commit=pin)
+    except RuntimeError as exc:
+        return False, str(exc), planned
     message = ("updated — restart the daemon to apply" if changed
                else "already up to date")
     return True, message, planned
@@ -772,7 +800,7 @@ def tailscale_dns_name():
 # password gate
 #
 # Every page and API call requires a session; sign-in sets an HttpOnly,
-# SameSite=Lax cookie. Fail-closed: the panel refuses to start when
+# Secure, SameSite=Lax cookie. Fail-closed: the panel refuses to start when
 # `panel_password` is unset/empty in config.json, and login always fails
 # when no password is configured. Sessions live in memory only — restarting
 # the panel signs everyone out.
@@ -899,12 +927,12 @@ def clear_login_failures(ip):
 
 
 def session_cookie(token):
-    return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; "
+    return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; "
             f"SameSite=Lax; Max-Age={SESSION_TTL}")
 
 
 def cleared_cookie():
-    return (f"{SESSION_COOKIE}=; Path=/; HttpOnly; "
+    return (f"{SESSION_COOKIE}=; Path=/; HttpOnly; Secure; "
             f"SameSite=Lax; Max-Age=0")
 
 
@@ -1489,25 +1517,24 @@ class PanelHandler(BaseHTTPRequestHandler):
         if route == "/api/login":
             self._handle_login()
             return
+        if not self._authenticated():
+            self._json({"error": "authentication required"}, 401)
+            return
+        # every mutating endpoint, including logout, requires the session's
+        # CSRF token in an X-CSRF-Token header (only login is public). This
+        # also blocks a sandboxed preview iframe: its opaque origin cannot
+        # read the token and a simple form post cannot set the header.
+        if not csrf_ok(self._cookie(SESSION_COOKIE),
+                       self.headers.get("X-CSRF-Token")):
+            log.info("POST REJECTED (CSRF) from %s", self._client_ip())
+            self._json({"error": "CSRF token missing or wrong"}, 403)
+            return
         if route == "/api/logout":
             token = self._cookie(SESSION_COOKIE)
             if token:
                 drop_session(token)
             self._send(200, json.dumps({"ok": True}),
                        extra_headers=[("Set-Cookie", cleared_cookie())])
-            return
-        if not self._authenticated():
-            self._json({"error": "authentication required"}, 401)
-            return
-        # every mutating endpoint requires the session's CSRF token in an
-        # X-CSRF-Token header (login/logout are exempt: logout only drops
-        # the caller's own session, login mints one). This also blocks a
-        # sandboxed preview iframe: its opaque origin cannot read the token
-        # and a simple form post cannot set the header.
-        if not csrf_ok(self._cookie(SESSION_COOKIE),
-                       self.headers.get("X-CSRF-Token")):
-            log.info("POST REJECTED (CSRF) from %s", self._client_ip())
-            self._json({"error": "CSRF token missing or wrong"}, 403)
             return
         if route in ("/api/daemon/start", "/api/daemon/stop",
                      "/api/daemon/restart"):
@@ -1565,11 +1592,12 @@ def main():
                         help="bind to this machine's Tailscale IP "
                              "(tailnet-only access instead of loopback)")
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        stream=sys.stdout,
-    )
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setFormatter(
+        PrivacyFormatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[stream_handler])
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(stream_handler.formatter)
     bind_host = args.host
     if args.tailscale:
         tailnet_ip = tailscale_ipv4()

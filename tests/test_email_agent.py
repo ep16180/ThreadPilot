@@ -1099,7 +1099,7 @@ with tempfile.TemporaryDirectory() as td:
     work.mkdir()
     git_init(origin)
     (origin / "README.md").write_text("v1\n")
-    (origin / "requirements.txt").write_text("# deps\n")
+    (origin / "requirements.lock").write_text("# locked deps\n")
     _sp.run(["git", "add", "-A"], cwd=str(origin), check=True, capture_output=True)
     _sp.run(["git", "commit", "-qm", "c1"], cwd=str(origin), check=True, capture_output=True)
     _sp.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
@@ -1107,6 +1107,7 @@ with tempfile.TemporaryDirectory() as td:
     (origin / "VERSION").write_text("2.0.0\n")
     _sp.run(["git", "add", "-A"], cwd=str(origin), check=True, capture_output=True)
     _sp.run(["git", "commit", "-qm", "c2"], cwd=str(origin), check=True, capture_output=True)
+    update_pin = git_at(origin, "rev-parse", "HEAD").strip()
 
     pip_calls = []
     def pip_rec(path):
@@ -1125,18 +1126,20 @@ with tempfile.TemporaryDirectory() as td:
 
     changed = version_mod.run_auto_update(root=work,
                                           git=lambda *a: git_at(work, *a),
-                                          pip_install=pip_rec)
+                                          pip_install=pip_rec,
+                                          expected_commit=update_pin)
     check("auto-update pulls new code", changed
           and git_at(work, "rev-parse", "HEAD").strip()
           == git_at(origin, "rev-parse", "HEAD").strip())
     check("auto-update installs deps",
-          pip_calls and pip_calls[-1].endswith("requirements.txt"), str(pip_calls))
+          pip_calls and pip_calls[-1].endswith("requirements.lock"), str(pip_calls))
     check("work tree updated", (work / "VERSION").read_text().strip() == "2.0.0")
 
     pip_calls.clear()
     changed2 = version_mod.run_auto_update(root=work,
                                            git=lambda *a: git_at(work, *a),
-                                           pip_install=pip_rec)
+                                           pip_install=pip_rec,
+                                           expected_commit=update_pin)
     check("no-op when already up to date", changed2 is False and pip_calls == [])
 
 _reset_version_state()
@@ -4265,10 +4268,14 @@ if _panel_path.exists():
                 _g("-C", str(work), "config", kv)
             _g("-C", str(work), "remote", "add", "origin", str(remote))
             (work / "a.txt").write_text("a")
-            _g("-C", str(work), "add", "a.txt")
+            (work / "requirements.lock").write_text("# locked deps\n")
+            (work / ".gitignore").write_text("config.json\n")
+            _g("-C", str(work), "add", "a.txt", "requirements.lock", ".gitignore")
             _g("-C", str(work), "commit", "-qm", "init")
+            (work / "config.json").write_text(json.dumps({
+                "update_commit": _g("-C", str(work), "rev-parse", "HEAD").stdout.strip()}))
             _g("-C", str(work), "push", "-qu", "origin", "HEAD")
-            # no requirements.txt in the repo → the pip step is skipped
+            # the pinned commit carries requirements.lock for the pip step
             ok, msg, _ = admin_panel.run_update(work)
             check("update: clean tree, already up to date",
                   ok and "up to date" in msg, msg)
@@ -4285,6 +4292,8 @@ if _panel_path.exists():
             _g("-C", str(work2), "add", "b.txt")
             _g("-C", str(work2), "commit", "-qm", "second")
             _g("-C", str(work2), "push", "-q", "origin", "HEAD")
+            (work / "config.json").write_text(json.dumps({
+                "update_commit": _g("-C", str(work2), "rev-parse", "HEAD").stdout.strip()}))
             ok, msg, _ = admin_panel.run_update(work)
             check("update: new remote commit applied + restart advised",
                   ok and "restart the daemon" in msg and (work / "b.txt").exists(),
@@ -5952,8 +5961,8 @@ try:
 
     _allowed_ws = _FakeWebSocket("wss://public.example/socket")
     browser_mod._handle_websocket(_public_validator, _public_result["origin"], _allowed_ws)
-    check("browse allows validated WebSocket connections",
-          _allowed_ws.connected and not _allowed_ws.closed)
+    check("browse validates WebSocket without an unpinned driver connection",
+          not _allowed_ws.connected and not _allowed_ws.closed)
     _blocked_ws = _FakeWebSocket("ws://public.example/socket")
     browser_mod._handle_websocket(_public_validator, _public_result["origin"], _blocked_ws)
     check("browse closes disallowed WebSocket connections",

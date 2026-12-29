@@ -16,6 +16,8 @@ import time
 
 from agents import dispatch, opencode, qwen
 from core import config, gmail, sessions, version
+from core.fsutil import touch_private
+from core.privacy import PrivacyFormatter
 
 log = logging.getLogger("email-agent")
 
@@ -35,13 +37,14 @@ def _notify_update(svc):
         f"This daemon is running email-agent v{current}, "
         f"but {tag} is published.\n\n"
         "Manual update (on the agent machine, in the repo directory):\n"
-        "  git pull\n"
-        "  .venv/bin/pip install -r requirements.txt\n"
+        "  git fetch origin\n"
+        "  git merge --ff-only <full-commit-pin>\n"
+        "  .venv/bin/python -m pip install -r requirements.lock\n"
         "  macOS:  launchctl kickstart -k gui/$(id -u)/com.user.email-agent\n"
         "  Linux:  systemctl --user restart email-agent\n\n"
         'Automatic update: set "auto_update": true in config.json. The daemon '
-        "then applies git pull --ff-only + pip install itself between poll "
-        "passes and exits for the supervisor to restart it (requires the "
+        "then applies the pinned update_commit + locked dependencies between "
+        "poll passes and exits for the supervisor to restart it (requires the "
         "service install).\n\n"
         "Until updated, every reply footer carries a reminder.")
     sent = False
@@ -109,26 +112,22 @@ def cleanup_stale_approvals():
 
 
 def main():
+    formatter = PrivacyFormatter("%(asctime)s %(levelname)s %(message)s")
     handlers = [logging.StreamHandler(sys.stderr)]
+    # Create log files privately before logging starts; chmod failures are
+    # fatal because logs can contain email and agent content.
+    agent_log = config.ROOT / "agent.log"
+    touch_private(agent_log)
     if config.CFG.get("log_file"):
         log_path = os.path.expanduser(str(config.CFG["log_file"]))
         os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
+        touch_private(log_path)
         handlers.append(logging.FileHandler(log_path))
-        try:
-            os.chmod(log_path, 0o600)   # logs can hold email/agent content
-        except OSError:
-            pass
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        handlers=handlers,
-    )
-    # the launchd-managed agent.log gets the same treatment (after handlers
-    # exist, so the file is guaranteed to have been created)
-    try:
-        os.chmod(config.ROOT / "agent.log", 0o600)
-    except OSError:
-        pass
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=handlers)
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(formatter)
     once = "--once" in sys.argv
     if not config.ALLOWED_SENDERS:
         raise SystemExit(

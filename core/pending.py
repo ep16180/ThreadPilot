@@ -22,9 +22,7 @@ def load_pending():
 
 
 def save_pending(pending):
-    tmp = PENDING_FILE.with_suffix(".tmp")
-    write_private(tmp, json.dumps(pending, indent=2))
-    tmp.replace(PENDING_FILE)
+    write_private(PENDING_FILE, json.dumps(pending, indent=2))
 
 
 def delete_pending(msg_id):

@@ -19,6 +19,7 @@ from core import parse
 from core.config import (AGENT_CWD, AGENT_APPROVAL_MODE, APPROVAL_TIMEOUT,
                          APPROVALS_DIR, APPROVAL_TOOLS, PERMISSION_MODE,
                          QWEN_TIMEOUT, CFG, ROOT)
+from core.fsutil import write_private
 
 _tool_input_summary = parse.summarize_tool_input
 
@@ -286,8 +287,7 @@ def write_approval_settings():
     # NOT in APPROVALS_DIR: the approvals manager globs that dir for request
     # files and would treat this config as a bogus approval request
     path = ROOT / "approval_settings.json"
-    path.write_text(json.dumps(settings))
-    path.chmod(0o600)
+    write_private(path, json.dumps(settings))
     return path
 
 

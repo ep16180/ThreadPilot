@@ -10,10 +10,13 @@ authorizations.json
 authorizations.json.tmp
 approvals/
 approval_settings.json
+approval_settings.json.tmp
+.approval_settings.json.*.tmp
 com.user.email-agent.plist
 .venv/
 attachments/
 .browser/
 __pycache__/
 *.log
+.*.tmp
 .DS_Store

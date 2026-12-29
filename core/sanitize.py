@@ -14,8 +14,8 @@ Strategy — parse, then rebuild from an allowlist:
   style, svg, math, iframe, form controls, …) or unwrapped (unknown
   layout tags keep their text children)
 * every attribute is checked per tag: URLs only http/https/mailto (and
-  ``cid:`` for ``<img>``), numbers only, styles only through a property
-  allowlist with a conservative value charset
+  ``cid:`` for ``<img>`` by default; HTTP(S) images need explicit opt-in),
+  numbers only, styles only through a property allowlist with a conservative value charset
 * all text is HTML-escaped on output, so no decoded entity can ever
   re-form markup
 * comments, declarations and processing instructions are dropped; the
@@ -185,7 +185,7 @@ def _num(value, lo, hi):
     return str(n) if lo <= n <= hi else None
 
 
-def _attr_html(tag, attrs):
+def _attr_html(tag, attrs, allow_remote_images=False):
     """Render one tag's allowed attributes, all values validated + escaped."""
     allowed = set(_TAG_ATTRS.get(tag, ())) | set(_GLOBAL_ATTRS)
     out = []
@@ -201,7 +201,9 @@ def _attr_html(tag, attrs):
         if tag == "a" and name == "href":
             value = safe_url(value, ("http", "https", "mailto")) or ""
         elif tag == "img" and name == "src":
-            value = safe_url(value, ("cid", "http", "https")) or ""
+            schemes = (("cid", "http", "https") if allow_remote_images is True
+                       else ("cid",))
+            value = safe_url(value, schemes) or ""
         elif name in ("width", "height"):
             value = _num(value, 1, 10000) or ""
         elif name in ("colspan", "rowspan"):
@@ -235,10 +237,12 @@ _CLOSE_RESERVE = 16
 
 
 class _Rebuilder(HTMLParser):
-    def __init__(self, max_depth=MAX_DEPTH, max_output=MAX_OUTPUT):
+    def __init__(self, max_depth=MAX_DEPTH, max_output=MAX_OUTPUT,
+                 allow_remote_images=False):
         super().__init__(convert_charrefs=True)
         self.max_depth = max_depth
         self.max_output = max_output
+        self.allow_remote_images = allow_remote_images is True
         self.parts = []
         self.size = 0       # emitted output BYTES
         self.stack = []
@@ -267,7 +271,7 @@ class _Rebuilder(HTMLParser):
             return
         if tag not in _ALLOWED_TAGS or len(self.stack) >= self.max_depth:
             return  # unwrap: the tag is gone, its children are still processed
-        rendered = f"<{tag}{_attr_html(tag, attrs)}>"
+        rendered = f"<{tag}{_attr_html(tag, attrs, self.allow_remote_images)}>"
         if tag in _VOID_TAGS:
             self._emit(rendered)
             return
@@ -282,7 +286,7 @@ class _Rebuilder(HTMLParser):
             return
         tail = "" if tag in _VOID_TAGS else f"</{tag}>"
         # self-contained fragment (its close is inside it): no stack change
-        self._emit(f"<{tag}{_attr_html(tag, attrs)}>{tail}")
+        self._emit(f"<{tag}{_attr_html(tag, attrs, self.allow_remote_images)}>{tail}")
 
     def handle_endtag(self, tag):
         if self.dropping:
@@ -326,7 +330,8 @@ class _Rebuilder(HTMLParser):
             self._emit(f"</{opened}>")
 
 
-def sanitize_html(source, max_depth=MAX_DEPTH, max_output=MAX_OUTPUT):
+def sanitize_html(source, max_depth=MAX_DEPTH, max_output=MAX_OUTPUT,
+                  allow_remote_images=False):
     """Sanitize an agent-authored HTML fragment; returns safe HTML text.
 
     Input is capped at MAX_INPUT BYTES, output at max_output BYTES (a small
@@ -342,7 +347,8 @@ def sanitize_html(source, max_depth=MAX_DEPTH, max_output=MAX_OUTPUT):
             # cut on a byte boundary and drop a partial trailing sequence
             text = encoded[:MAX_INPUT].decode("utf-8", "ignore")
             capped = True
-    rb = _Rebuilder(max_depth=max_depth, max_output=max_output)
+    rb = _Rebuilder(max_depth=max_depth, max_output=max_output,
+                    allow_remote_images=allow_remote_images)
     try:
         rb.feed(text)
         rb.close()

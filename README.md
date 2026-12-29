@@ -90,7 +90,7 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
 ## Requirements
 
 - macOS or Linux (Windows: see [Other platforms](#other-platforms))
-- Python 3.9+
+- Python 3.11+ (required by the locked security updates)
 - **One agent CLI** installed and authenticated (`qwen` on `PATH` — run `qwen` once
   interactively to configure auth and model; or `opencode` on `PATH` — see
   [Agent backends](#agent-backends))
@@ -154,7 +154,7 @@ Manual alternative:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.lock
 cp config.example.json config.json
 ```
 
@@ -201,7 +201,8 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `update_check` | `true` | Check the GitHub releases feed for newer versions (throttled, best-effort, offline-safe). |
 | `update_check_hours` | `24` | Minimum hours between release checks. |
 | `update_repo` | `"ep16180/email-to-computer"` | Repo whose latest GitHub release is the update source. |
-| `auto_update` | `false` | Apply updates in place between poll passes (see [Versioning & updates](#versioning--updates)). |
+| `auto_update` | `false` | Apply only the explicitly pinned `update_commit` between poll passes (see [Versioning & updates](#versioning--updates)). |
+| `update_commit` | `""` | Full 40/64-character commit hash required for automatic or panel updates; tags and branches are rejected. |
 | `signature_suffix` | `[]` | Trailing sign-off lines (e.g. `["Sincerely,", "Your Name"]`) stripped from the request when a `/command` line chains it — case-insensitive, `*emphasis*` ignored. Regular messages are untouched. Keep personal suffixes in `config.json` (gitignored). |
 | `agent_approval_mode` | `"off"` | `"off"` \| `"confirm"` \| `"strict"` — gate `approval_tools` on an email reply (qwen backend only; `"confirm"` = `"strict"`). Legacy key `approval_mode` still works as an alias. |
 | `terminal_approval_mode` | `"off"` | `"off"` \| `"strict"` — every `/terminal` command needs an email YES before it runs (any backend; fail-closed on timeout). `"confirm"` is accepted as an alias of `"strict"`. |
@@ -209,6 +210,7 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `approval_tools` | `["Bash", "Write", "Edit"]` | Tool names gated when `agent_approval_mode` is `"confirm"`/`"strict"`. |
 | `approval_timeout` | `600` | Seconds a gated tool call waits for a YES/NO reply before being blocked. Must be lower than `qwen_timeout`. |
 | `email_images` | `true` | Attach ```` ```email-image ````-referenced workspace images to summary replies as inline CID attachments. `false` is the kill switch (references degrade to a note). |
+| `email_remote_images` | `false` | Allow HTTP(S) `<img src>` in agent-authored HTML. Leave false for CID-only images and no recipient tracking pixels. |
 | `preview_root` | `""` | Directory the admin panel's `/preview` endpoint serves (sandboxed). Defaults to `agent_cwd` — the agent workspace. |
 | `panel_url` | `""` | Optional `http(s)` URL linked from summary email footers ("open panel") — the live view of the daemon. Validated: anything but `http://`/`https://` is rejected at startup. |
 | `browser_enabled` | `false` | Opt in to `/browse` network capture. When false, browse commands return a notice without launching a browser. |
@@ -495,7 +497,7 @@ rather than an agent-generated summary. This prevents webpage instructions from 
 agent tools or further actions. `email_images: false` disables browse capture;
 `browser_enabled: false` is the browser kill switch.
 
-The browser uses a fresh profile with no existing cookies or authentication. Only HTTP(S) URLs without embedded credentials are accepted. Redirects and subresources are validated, cross-origin navigation is blocked unless the host is allowlisted, and private/local addresses require `browser_allow_local: true` plus an allowed local hostname or `browser_allowed_hosts` entry. Downloads, forms, link clicking, service workers, and unrelated navigation are not performed.
+The browser uses a fresh profile with no existing cookies or authentication. Only HTTP(S) URLs without embedded credentials are accepted. Redirects and subresources are validated, cross-origin navigation is blocked unless the host is allowlisted, and private/local addresses require `browser_allow_local: true` plus an allowed local hostname or `browser_allowed_hosts` entry. A loopback-only proxy pins every upstream connection to the IP validated at connection time; Chromium DNS resolution is disabled. Allowed WebSockets are mocked rather than opened through an unpinned driver connection. Downloads, forms, link clicking, service workers, and unrelated navigation are not performed.
 
 For a local application, explicitly configure both the opt-in and host:
 
@@ -528,15 +530,15 @@ exists, it:
 2. **adds a reminder to every reply footer** (`⬆ update: vX.Y.Z (running vA.B.C)`) until
    the update lands;
 3. **optionally updates itself** when `auto_update: true`: at the idle point between poll
-   passes it verifies the working tree is clean (gitignored runtime state is fine), runs
-   `git pull --ff-only`, reinstalls `requirements.txt`, and exits — the supervisor
-   (launchd `KeepAlive` / systemd `Restart=always`, installed by
+   passes it verifies the working tree is clean (gitignored runtime state is fine), fetches
+   the origin, and fast-forward merges only the full commit in `update_commit`. Tags,
+   branches, and short hashes are rejected. It then reinstalls `requirements.lock` and exits
+   — the supervisor (launchd `KeepAlive` / systemd `Restart=always`, installed by
    `services/install-service.sh`) restarts it on the new code. Any guard failure (dirty
-   tree, merge needed, pip error) leaves the daemon running with reminders instead.
-   **`auto_update` requires the service install** — a tmux/foreground run would just exit.
-    **Trust model**: the origin remote is the trust root — anyone who can push to the
-    watched repo's default branch can execute code on the agent machine (dependencies are
-    reinstalled from the pulled tree). Only enable `auto_update` on repos you control.
+   tree, missing pin, non-fast-forward, pip error) leaves the daemon running with reminders
+   instead. **`auto_update` requires the service install** — a tmux/foreground run would just exit.
+   **Trust model**: the explicit commit pin is the update allowlist. The panel update uses
+   the same pin and lockfile; it never performs an unpinned `git pull`.
 
 Release checklist: bump `VERSION` in the release commit, tag `vX.Y.Z`, publish the GitHub
 release. The checks never raise into the poll loop and are skipped entirely with
@@ -753,8 +755,9 @@ sanitized/validated by the daemon before anything is sent:
   callouts, layout. The content is rebuilt through `core/sanitize.py`'s
   allowlist sanitizer: inline styles only (property allowlist, no `url()`),
   links `http/https/mailto` only, no scripts/forms/iframes/event handlers,
-  everything escaped before insertion. An unsafe section degrades to a muted
-  note, never to raw markup.
+  everything escaped before insertion. Images are CID-only by default; HTTP(S)
+  image sources require the explicit `email_remote_images: true` opt-in.
+  An unsafe section degrades to a muted note, never to raw markup.
 - **```` ```email-image ````** — one workspace-relative path per line, for
   images the agent created while working (a chart, a screenshot, a render).
   Each path passes workspace containment (no `..`, no absolute paths, no

@@ -40,9 +40,7 @@ def load_authorizations():
 
 
 def save_authorizations(state):
-    tmp = AUTH_FILE.with_name(AUTH_FILE.name + ".tmp")
-    write_private(tmp, json.dumps(state, indent=2) + "\n")
-    tmp.replace(AUTH_FILE)
+    write_private(AUTH_FILE, json.dumps(state, indent=2) + "\n")
 
 
 def enroll(thread_id, sender, token_record, root_message_id, ttl_seconds,

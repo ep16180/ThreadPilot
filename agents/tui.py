@@ -273,7 +273,8 @@ def render_digest(state, batch, mode="tools"):
 
 
 def render_summary(state, answer, status="done", subject=None,
-                   image_infos=None, image_notes=None):
+                   image_infos=None, image_notes=None,
+                   allow_remote_images=False):
     """Flagship final email: answer + tool log + token footer.
 
     The answer panel renders the agent's Markdown (headings, bold, lists,
@@ -289,8 +290,10 @@ def render_summary(state, answer, status="done", subject=None,
     answer_text = "\n".join(hard_wrap(answer))
     answer_html = (f'<div style="font-family:{MONO};font-size:13px;'
                    f'line-height:1.55;color:{BODY_FG};word-break:break-word;">'
-                   + md.render_markdown(answer, image_infos=image_infos,
-                                        image_notes=image_notes) + '</div>')
+                   + md.render_markdown(
+                        answer, image_infos=image_infos,
+                                        image_notes=image_notes,
+                        allow_remote_images=allow_remote_images) + '</div>')
     panels = [(answer_html, GREEN if status in ("done", "stopped") else RED)]
 
     tool_lines = []

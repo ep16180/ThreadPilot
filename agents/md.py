@@ -143,7 +143,8 @@ def _inline(escaped):
     return s
 
 
-def render_markdown(text, image_infos=None, image_notes=None):
+def render_markdown(text, image_infos=None, image_notes=None,
+                    allow_remote_images=False):
     """Return a Gmail-safe HTML fragment for Markdown source text.
 
     image_infos:    {ref: cid} — refs dispatch validated and will attach as
@@ -199,7 +200,8 @@ def render_markdown(text, image_infos=None, image_notes=None):
 
     def render_special_fence(info, fence_lines):
         if info == "email-html":
-            frag = sanitize.sanitize_html("\n".join(fence_lines))
+            frag = sanitize.sanitize_html(
+                "\n".join(fence_lines), allow_remote_images=allow_remote_images)
             if frag.strip():
                 out.append(f'<div style="margin:0 0 8px 0;">{frag}</div>')
             else:

@@ -9,7 +9,6 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import re
 import secrets
 import time
@@ -240,10 +239,7 @@ def _read_config(path):
 
 
 def _write_config(path, cfg):
-    tmp = path.with_name(path.name + ".tmp")
-    write_private(tmp, json.dumps(cfg, indent=2) + "\n")
-    tmp.replace(path)
-    os.chmod(path, 0o600)
+    write_private(path, json.dumps(cfg, indent=2) + "\n")
 
 
 def _raw_records(cfg):

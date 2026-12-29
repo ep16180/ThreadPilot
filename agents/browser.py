@@ -2,8 +2,10 @@
 
 The helper deliberately uses a fresh browser profile and no existing cookies or
 authentication. URL and network policy are enforced before navigation and for
-every request, including redirects and subresources. Webpage text is data, not
-instructions; this module never executes instructions found in a page.
+every request, including redirects and subresources. A loopback proxy pins each
+upstream connection to the validated IP, and allowed WebSockets are mocked.
+Webpage text is data, not instructions; this module never executes instructions
+found in a page.
 """
 import ipaddress
 import logging
@@ -15,8 +17,9 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from agents.pinned_proxy import PinnedProxy
 from core import sanitize
-from core.fsutil import write_private
+from core.fsutil import ensure_private_dir, touch_private, write_private
 
 log = logging.getLogger("email-agent")
 
@@ -74,8 +77,9 @@ class URLValidator:
     def validate(self, raw_url, navigation_origin=None, websocket=False):
         if not isinstance(raw_url, str) or not raw_url or len(raw_url) > _MAX_URL_CHARS:
             raise BrowserError("invalid URL")
-        if "\\" in raw_url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127
-                                  for ch in raw_url):
+        if (not raw_url.isascii() or "\\" in raw_url
+                or any(ord(ch) < 33 or ord(ch) == 127 for ch in raw_url)
+                or re.search(r"%(?![0-9A-Fa-f]{2})", raw_url)):
             raise BrowserError("invalid URL")
         try:
             parts = urlsplit(raw_url)
@@ -113,7 +117,10 @@ class URLValidator:
                 and host not in self.allowed_hosts:
             raise BrowserError("navigation to a different origin is not allowed")
         return {"url": raw_url, "scheme": scheme, "host": host,
-                "port": port, "origin": origin}
+                "port": port, "origin": origin,
+                "addresses": tuple(sorted(addresses,
+                                          key=lambda address: (address.version,
+                                                               int(address))))}
 
 
 def cleanup_old_artifacts(artifact_dir, max_age_seconds=86400):
@@ -166,11 +173,15 @@ def redact_url(url):
 
 
 def _handle_websocket(validator, origin, websocket):
-    """Allow validated WebSockets; close everything else fail-closed."""
+    """Validate WebSocket origins without opening a driver-side connection.
+
+    Playwright mocks a routed socket when the handler does not explicitly
+    connect it. The loopback pinning proxy remains the fallback for any
+    connection not covered by this route, so there is no unpinned path.
+    """
     try:
         validator.validate(websocket.url, websocket=True,
                            navigation_origin=origin)
-        websocket.connect_to_server()
     except Exception:
         try:
             websocket.close()
@@ -186,6 +197,10 @@ def write_text_artifact(text, artifact_dir):
         raise BrowserError("invalid browser artifact directory")
     if not root.is_dir():
         raise BrowserError("browser artifact directory is unavailable")
+    try:
+        ensure_private_dir(root)
+    except OSError:
+        raise BrowserError("could not secure the browser artifact directory")
     path = root / (uuid.uuid4().hex + ".txt")
     if path.exists() or path.is_symlink():
         raise BrowserError("could not allocate a text artifact")
@@ -214,8 +229,7 @@ def capture(url, artifact_dir, workspace_root, allow_local=False,
     if not root.is_relative_to(allowed_root):
         raise BrowserError("browser artifact directory escapes the workspace")
     try:
-        root.mkdir(parents=True, exist_ok=True)
-        os.chmod(root, 0o700)
+        ensure_private_dir(root)
     except OSError:
         raise BrowserError("could not prepare the browser artifact directory")
     cleanup_old_artifacts(root)
@@ -236,10 +250,14 @@ def capture(url, artifact_dir, workspace_root, allow_local=False,
 
     browser = None
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
+        with PinnedProxy(validator, timeout=timeout + 10) as proxy, \
+                sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
             context = browser.new_context(
                 viewport={"width": 1280, "height": 900},
+                proxy=proxy,
                 ignore_https_errors=False,
                 accept_downloads=False,
                 service_workers="block",
@@ -293,6 +311,7 @@ def capture(url, artifact_dir, workspace_root, allow_local=False,
             if screenshot.is_symlink():
                 screenshot.unlink(missing_ok=True)
                 raise BrowserError("unsafe screenshot path")
+            touch_private(screenshot)
             page.screenshot(path=str(screenshot), full_page=bool(full_page),
                             animations="disabled")
             context.close()

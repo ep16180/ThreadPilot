@@ -6,7 +6,6 @@ Run from the repository root:
 """
 import argparse
 import json
-import os
 import secrets
 from pathlib import Path
 
@@ -32,10 +31,7 @@ def _read_config(path):
 
 
 def _write_config(path, cfg):
-    tmp = path.with_name(path.name + ".tmp")
-    write_private(tmp, json.dumps(cfg, indent=2) + "\n")
-    tmp.replace(path)
-    os.chmod(path, 0o600)
+    write_private(path, json.dumps(cfg, indent=2) + "\n")
 
 
 def main(argv=None):

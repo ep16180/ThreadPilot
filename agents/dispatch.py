@@ -68,13 +68,14 @@ from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          BROWSER_MAX_SCREENSHOT_BYTES, BROWSER_TIMEOUT,
                          BROWSER_WORKSPACE_ROOT, COMMAND_AUTH_TTL_SECONDS,
                          COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, EMAIL_IMAGES,
-                         FAILED_LABEL, FROM_ADDRESS, MAX_SEND_ATTEMPTS,
+                         EMAIL_REMOTE_IMAGES, FAILED_LABEL, FROM_ADDRESS,
+                         MAX_SEND_ATTEMPTS,
                          PANEL_URL, PROCESSED_LABEL, PROGRESS_UPDATES,
                          PROGRESS_BATCH_EVENTS, PROGRESS_FLUSH_SECONDS,
                          SANDBOX_COMMAND, SIGNATURE_SUFFIX, STATUS_LABELS,
                          TERMINAL_APPROVAL_MODE,
                          TERMINAL_APPROVAL_TIMEOUT, TERMINAL_ENABLED)
-from core.fsutil import write_private
+from core.fsutil import ensure_private_dir, write_private
 from pathlib import Path
 
 log = logging.getLogger("email-agent")
@@ -374,7 +375,8 @@ def _run_browse(svc, labels, msg_id, sender_addr, subject, thread_id,
     try:
         plain, html_body = tui.render_summary(
             None, answer, status="done", subject=subject,
-            image_infos=image_infos, image_notes=notes)
+            image_infos=image_infos, image_notes=notes,
+            allow_remote_images=EMAIL_REMOTE_IMAGES)
         plain += ui.nav_footer_plain()
         html_body += ui.nav_footer_html()
     except Exception:
@@ -418,7 +420,7 @@ def _request_terminal_approval(svc, labels, sender_addr, subject, thread_id,
     manager = ApprovalsManager(svc, labels, sender_addr, subject, thread_id,
                                msg_id_header, references, APPROVALS_DIR, timeout,
                                msg_id=msg_id, poll_interval=0.5)
-    APPROVALS_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(APPROVALS_DIR)
     # never re-email or answer stale requests from a previous run/crash
     for stale in list(APPROVALS_DIR.glob("*.json")) + list(
             APPROVALS_DIR.glob("*.decision")) + list(APPROVALS_DIR.glob("*.tmp")):
@@ -433,13 +435,11 @@ def _request_terminal_approval(svc, labels, sender_addr, subject, thread_id,
     request_path = APPROVALS_DIR / f"{rid}.json"
     try:
         # atomic write: the manager must never read a partial JSON file
-        tmp = request_path.with_suffix(".tmp")
-        write_private(tmp, json.dumps({
+        write_private(request_path, json.dumps({
             "request_id": rid, "session_id": "", "tool_name": "terminal",
             "tool_input": {"command": body},
             "title": "The terminal command wants to run:",
             "created_at": datetime.now(timezone.utc).isoformat()}))
-        tmp.replace(request_path)
         log.info("terminal approval requested (%s): %s", rid,
                  " ".join(body.split())[:200])
         return _wait_terminal_decision(APPROVALS_DIR, rid, timeout)
@@ -802,11 +802,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
             if len(data) > parse.MAX_ATTACHMENT_BYTES:
                 log.warning("skipping oversized attachment %s (%d bytes)", name, len(data))
                 continue
-            ATTACHMENT_DIR.mkdir(exist_ok=True)
-            try:
-                os.chmod(ATTACHMENT_DIR, 0o700)
-            except OSError:
-                pass
+            ensure_private_dir(ATTACHMENT_DIR)
             path = ATTACHMENT_DIR / f"{thread_id[:8]}-{len(att_paths)}-{name}"
             att_paths.append(path)  # before write: cleanup covers partial writes
             write_private(path, data)
@@ -954,7 +950,8 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
         plain, html_body = tui.render_summary(state, summary, status,
                                               subject=subject,
                                               image_infos=image_infos,
-                                              image_notes=image_notes)
+                                              image_notes=image_notes,
+                                              allow_remote_images=EMAIL_REMOTE_IMAGES)
         plain += ui.nav_footer_plain()
         html_body += ui.nav_footer_html()
     except Exception:
