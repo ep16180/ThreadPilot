@@ -707,6 +707,71 @@ python admin/panel.py --root <dir>    # serve a different install's data
 python admin/panel.py --port 9000     # change the port
 ```
 
+### Post-install daemon controls
+
+The recommended post-install state is **admin panel running** and **email daemon
+stopped**. The panel is separate from the email daemon and does not poll Gmail.
+Run these commands from the installation directory. Do not run a manual `loop.py`
+while its OS service is running, because two instances can process mail twice.
+
+#### Admin panel
+
+**Start** (the command stays in the foreground; press Ctrl-C to stop):
+
+```sh
+.venv/bin/python admin/panel.py --tailscale
+```
+
+Omit `--tailscale` for loopback-only access. **View status** from another terminal:
+
+```sh
+# PID and command (no output means stopped):
+ps -ax -o pid=,args= | grep '[a]dmin/panel.py' || true
+# Tailscale HTTP check (use 127.0.0.1 for a loopback panel):
+curl -fsS "http://$(tailscale ip -4):8760/login" >/dev/null
+```
+
+**Stop** with Ctrl-C in the panel's terminal. For a background panel, use
+`kill <PID>` with the PID shown by `ps`.
+
+#### Email daemon
+
+Choose one method: an OS service or a manual foreground process. Never run both.
+
+**macOS / launchd:**
+
+```sh
+# Start
+launchctl bootstrap "gui/$(id -u)" \
+  "$HOME/Library/LaunchAgents/com.user.email-agent.plist"
+# Stop
+launchctl bootout "gui/$(id -u)/com.user.email-agent"
+# Status
+launchctl print "gui/$(id -u)/com.user.email-agent"
+```
+
+**Linux / systemd user service:**
+
+```sh
+# Start
+systemctl --user start email-agent.service
+# Stop
+systemctl --user stop email-agent.service
+# Status
+systemctl --user status email-agent.service
+```
+
+**Manual foreground alternative (no OS service):**
+
+```sh
+.venv/bin/python loop.py       # start; press Ctrl-C to stop
+# Status (no output means stopped):
+ps -ax -o pid=,args= | grep '[l]oop.py' || true
+```
+
+To leave email processing off after installation, stop the email daemon with the
+appropriate command above and start only the admin panel.
+
 - **Password gate:** set `panel_password` in `config.json` (gitignored). The
   panel **refuses to start** without it, and every page/API call requires a
   session: sign-in at `/login` sets an HttpOnly, SameSite=Lax cookie (24 h,
