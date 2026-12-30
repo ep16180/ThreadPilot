@@ -1,4 +1,4 @@
-# Email Agent — You Autonomous AI Agents over Gmail
+# ThreadPilot — You Autonomous AI Agents over Gmail
 
 [![GitHub Release](https://img.shields.io/github/v/release/ep16180/ThreadPilot?display_name=tag)](https://github.com/ep16180/ThreadPilot/releases)
 [![License: MIT](https://img.shields.io/github/license/ep16180/ThreadPilot)](LICENSE)
