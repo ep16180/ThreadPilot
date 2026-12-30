@@ -70,7 +70,7 @@ DEFAULTS = {
                                  # defaults to from_address
     "update_check": True,        # check the GitHub releases feed for new versions
     "update_check_hours": 24,    # throttle between release checks
-    "update_repo": "ep16180/email-to-computer",  # repo whose releases are watched
+    "update_repo": "ep16180/ThreadPilot",  # repo whose releases are watched
     "auto_update": False,        # apply only update_commit between poll passes
     "update_commit": "",         # full 40/64-character commit hash; required for updates
     "signature_suffix": [],      # trailing sign-off lines (e.g. ["Sincerely,", "Your Name"])

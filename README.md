@@ -1,7 +1,7 @@
 # Email Agent — You Autonomous AI Agents over Gmail
 
-[![GitHub Release](https://img.shields.io/github/v/release/ep16180/email-to-computer?display_name=tag)](https://github.com/ep16180/email-to-computer/releases)
-[![License: MIT](https://img.shields.io/github/license/ep16180/email-to-computer)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/ep16180/ThreadPilot?display_name=tag)](https://github.com/ep16180/ThreadPilot/releases)
+[![License: MIT](https://img.shields.io/github/license/ep16180/ThreadPilot)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#requirements)
 
@@ -106,7 +106,7 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
 Run the installer from `main`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ep16180/email-to-computer/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ep16180/ThreadPilot/main/install.sh | bash
 ```
 
 The installer first checks pre-install dependencies with animated status indicators and
@@ -200,7 +200,7 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `ui_daemon_address` | `null` | Address the "New task" button composes to; defaults to `from_address`. |
 | `update_check` | `true` | Check the GitHub releases feed for newer versions (throttled, best-effort, offline-safe). |
 | `update_check_hours` | `24` | Minimum hours between release checks. |
-| `update_repo` | `"ep16180/email-to-computer"` | Repo whose latest GitHub release is the update source. |
+| `update_repo` | `"ep16180/ThreadPilot"` | Repo whose latest GitHub release is the update source. |
 | `auto_update` | `false` | Apply only the explicitly pinned `update_commit` between poll passes (see [Versioning & updates](#versioning--updates)). |
 | `update_commit` | `""` | Full 40/64-character commit hash required for automatic or panel updates; tags and branches are rejected. |
 | `signature_suffix` | `[]` | Trailing sign-off lines (e.g. `["Sincerely,", "Your Name"]`) stripped from the request when a `/command` line chains it — case-insensitive, `*emphasis*` ignored. Regular messages are untouched. Keep personal suffixes in `config.json` (gitignored). |

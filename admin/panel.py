@@ -110,7 +110,7 @@ DEFAULTS = {
     "ui_daemon_address": None,
     "update_check": True,
     "update_check_hours": 24,
-    "update_repo": "ep16180/email-to-computer",
+    "update_repo": "ep16180/ThreadPilot",
     "auto_update": False,
     "update_commit": "",
     "signature_suffix": [],
@@ -649,7 +649,7 @@ def run_daemon_action(action, root, dry_run=False):
 
 def _update_repo(root):
     return str(read_config_file(root).get("update_repo")
-               or "ep16180/email-to-computer")
+               or "ep16180/ThreadPilot")
 
 
 def _version_key(text):

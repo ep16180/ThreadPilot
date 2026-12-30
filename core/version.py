@@ -29,7 +29,7 @@ log = logging.getLogger("email-agent")
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "VERSION"
-DEFAULT_REPO = "ep16180/email-to-computer"
+DEFAULT_REPO = "ep16180/ThreadPilot"
 FETCH_TIMEOUT = 10
 
 

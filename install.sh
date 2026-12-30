@@ -9,7 +9,7 @@ umask 077
 
 VERSION="${EMAIL_AGENT_VERSION:-v1.12.2}"
 EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-}"
-REPO_URL="https://github.com/ep16180/email-to-computer"
+REPO_URL="https://github.com/ep16180/ThreadPilot"
 INSTALL_DIR="${EMAIL_AGENT_DIR:-$HOME/local-ai/email-to-computer}"
 PYTHON="${PYTHON:-python3}"
 SKIP_BROWSER="${SKIP_BROWSER:-0}"

@@ -32,7 +32,7 @@
   "ui_daemon_address": null,
   "update_check": true,
   "update_check_hours": 24,
-  "update_repo": "ep16180/email-to-computer",
+  "update_repo": "ep16180/ThreadPilot",
   "auto_update": false,
   "update_commit": "",
   "signature_suffix": ["Best regards,", "Your Name"],
