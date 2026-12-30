@@ -4,6 +4,7 @@
 Run from anywhere: .venv/bin/python tests/test_email_agent.py
 """
 import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -3911,13 +3912,15 @@ if _panel_path.exists():
     _admin_dir = _panel_path.parent
     _index_html = (_admin_dir / "index.html").read_text()
     _login_html = (_admin_dir / "login.html").read_text()
-    check("panel icon: favicon + browser artwork on both pages",
-          all('<link rel="icon" href="/favicon.svg" type="image/svg+xml">' in page
-              and 'src="/favicon.svg" class="browser-icon"' in page
+    check("panel icon: ThreadPilot JPEG on both pages",
+          all('<link rel="icon" href="/favicon.jpg" type="image/jpeg">' in page
+              and 'src="/favicon.jpg" class="browser-icon"' in page
               for page in (_index_html, _login_html)))
-    check("panel icon matches final project logo",
-          (_admin_dir / "browser.svg").read_bytes()
-          == (_panel_path.parents[1] / "assets" / "project-logo.svg").read_bytes())
+    check("panel icon matches original ThreadPilot attachment",
+          hashlib.sha256(
+              (_admin_dir / "threadpilot-logo.jpg").read_bytes()
+          ).hexdigest()
+          == "cc273c7fda741d3c0b9c43e9f0c914031753c7ab01a123722acb4ee393cac5c2")
 
     check("redact_secret: None stays None",
           admin_panel.redact_secret(None) is None)
@@ -5179,8 +5182,14 @@ if _panel_path.exists():
                 except urllib.error.HTTPError as e:
                     return e.code, dict(e.headers), e.read()
 
+            code, hdrs, body = req("/favicon.jpg")
+            check("panel e2e: ThreadPilot icon is public JPEG",
+                  code == 200
+                  and hdrs.get("Content-Type", "") == "image/jpeg"
+                  and body == (_admin_dir / "threadpilot-logo.jpg").read_bytes(),
+                  str(code))
             code, hdrs, body = req("/favicon.svg")
-            check("panel e2e: browser icon is public SVG",
+            check("panel e2e: legacy browser icon remains public SVG",
                   code == 200
                   and hdrs.get("Content-Type", "").startswith("image/svg+xml")
                   and b"<svg" in body and b"script" not in body.lower(), str(code))

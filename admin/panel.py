@@ -8,7 +8,8 @@ sign-in sets an HttpOnly session cookie (24 h, in-memory); failed logins are
 throttled per IP.
 
     GET  /login            sign-in page (served instead of the dashboard)
-    GET  /favicon.svg      browser icon (public, also used by the login page)
+    GET  /favicon.jpg      ThreadPilot logo (public, also used by the login page)
+    GET  /favicon.svg      legacy browser icon (public)
     POST /api/login        {"password": "..."} → session cookie + CSRF token
     POST /api/logout       drop the session
     GET  /                 the dashboard (requires a session)
@@ -1287,8 +1288,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         # Validate before writing the status line or any headers. In particular,
         # never allow a future caller to inject CR/LF through content_type or
         # an extra header.
-        content_type = _validated_header(
-            "Content-Type", f"{content_type}; charset=utf-8")[1]
+        if content_type != "image/jpeg":
+            content_type = f"{content_type}; charset=utf-8"
+        content_type = _validated_header("Content-Type", content_type)[1]
         validated_extra = [_validated_header(name, value)
                            for name, value in extra_headers]
         self.send_response(code)
@@ -1462,7 +1464,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         route = parsed.path
         try:
-            if route == "/favicon.svg":
+            if route == "/favicon.jpg":
+                self._send(200, (HERE / "threadpilot-logo.jpg").read_bytes(),
+                           "image/jpeg")
+            elif route == "/favicon.svg":
                 self._send(200, (HERE / "browser.svg").read_bytes(),
                            "image/svg+xml")
             elif route == "/login":

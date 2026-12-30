@@ -112,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/ep16180/ThreadPilot/main/install.sh
 The installer first checks pre-install dependencies with animated status indicators and
 `✓`/`✗` icons, then shows an interactive component selector for the core app, browser
 capture, daemon service, and Google OAuth. It includes OpenCode CLI and auth-store
-prechecks, downloads the pinned `v1.12.2` release archive with a progress bar, verifies
+prechecks, downloads the pinned `v1.12.3` release archive with a progress bar, verifies
 its SHA-256 against the release’s `SHA256SUMS` asset, installs Python dependencies and
 optional Chromium, scaffolds `config.json`,
 and guides Google OAuth and service setup. It preserves existing configuration files and
@@ -801,10 +801,11 @@ appropriate command above and start only the admin panel.
   in an isolated origin — no cookies, no panel API access (credentialed fetches
   fail), no top navigation, no form posts. Path containment is enforced after
   symlink resolution; the endpoint is read-only (no upload/write/delete).
-- **Branding:** `admin/browser.svg` is the public `/favicon.svg` and the header/login
-  icon. It is kept identical to `assets/project-logo.svg`. The remaining `assets/`
-  files are logo concepts/source artwork and are not exposed through a general
-  asset-serving endpoint. The logo exploration gallery is at
+- **Branding:** the original attached ThreadPilot TP monogram is stored as
+  `admin/threadpilot-logo.jpg` and served as `/favicon.jpg` for the header/login icon.
+  The legacy `admin/browser.svg` remains available at `/favicon.svg` for compatibility.
+  The remaining `assets/` files are logo concepts/source artwork and are not exposed
+  through a general asset-serving endpoint. The logo exploration gallery is at
   `assets/logo-explorations/index.html`.
 
 The daemon-control and update buttons are confirm-guarded in the UI; the
