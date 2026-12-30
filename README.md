@@ -1,3 +1,4 @@
+![ThreadPilot TP logo](admin/threadpilot-logo.jpg)
 # ThreadPilot — You Autonomous AI Agents over Gmail
 
 [![GitHub Release](https://img.shields.io/github/v/release/ep16180/ThreadPilot?display_name=tag)](https://github.com/ep16180/ThreadPilot/releases)
