@@ -7,7 +7,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="${EMAIL_AGENT_VERSION:-v1.12.4}"
+VERSION="${EMAIL_AGENT_VERSION:-v1.13.0}"
 EXPECTED_SHA256="${EMAIL_AGENT_SHA256:-}"
 REPO_URL="https://github.com/ep16180/ThreadPilot"
 INSTALL_DIR="${EMAIL_AGENT_DIR:-$HOME/local-ai/ThreadPilot}"
