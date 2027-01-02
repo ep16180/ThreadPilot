@@ -117,7 +117,10 @@ def _capabilities_in_message(msg):
         values = msg.get_all(header, []) if hasattr(msg, "get_all") else [msg.get(header, "")]
         for value in values:
             # Long Message-IDs may be folded or RFC 2047 encoded by clients.
-            decoded = str(make_header(decode_header(str(value or ""))))
+            try:
+                decoded = str(make_header(decode_header(str(value or ""))))
+            except (LookupError, ValueError, TypeError):
+                decoded = str(value or "")
             normalized = " ".join(decoded.split())
             for match in _MESSAGE_ID_RE.finditer(normalized):
                 match_id = match.group(1).strip()

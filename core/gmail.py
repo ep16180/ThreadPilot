@@ -97,13 +97,17 @@ def mark_message(svc, msg_id, label_id, remove_labels=()):
     ).execute()
 
 
+def _clean_header_value(value):
+    return " ".join(str(value or "").replace("\r", " ").replace("\n", " ").split())
+
+
 def send_notice(svc, to_addr, subject, body):
     """Standalone notification email (no thread context), e.g. update alerts."""
     notice = EmailMessage()
-    notice["To"] = to_addr
+    notice["To"] = _clean_header_value(to_addr)
     if FROM_ADDRESS:
-        notice["From"] = FROM_ADDRESS
-    notice["Subject"] = subject
+        notice["From"] = _clean_header_value(FROM_ADDRESS)
+    notice["Subject"] = _clean_header_value(subject)
     notice["Date"] = formatdate(localtime=True)
     notice["Message-ID"] = make_msgid()
     notice.set_content(body)
@@ -114,7 +118,7 @@ def send_notice(svc, to_addr, subject, body):
 # fullmatch (not ^...$ with match): Python's $ also matches before a trailing
 # newline, which would let a CID ending in \n through into a MIME header
 _CID_SAFE_RE = re.compile(r"[A-Za-z0-9._-]{1,80}")
-_INLINE_IMAGE_MAX = 15 * 1024 * 1024  # per-image hard cap at send time
+_INLINE_IMAGE_MAX = sanitize.IMAGE_MAX_BYTES  # align send-time cap with dispatch
 _INLINE_IMAGE_SUBTYPES = ("png", "jpeg", "gif", "webp")
 _INLINE_READ_CHUNK = 64 * 1024
 
@@ -218,6 +222,12 @@ def _walk_from_fd(root_fd, parts):
     fd belongs to the caller."""
     if not parts:
         raise ValueError("empty path")
+    for part in parts:
+        if (not isinstance(part, str) or not part
+                or part in (".", "..")
+                or "/" in part or "\\" in part or "\x00" in part
+                or os.path.isabs(part) or os.path.splitdrive(part)[0]):
+            raise ValueError("invalid path component")
     owned = []
     current = root_fd
     try:
@@ -417,12 +427,14 @@ def send_reply(svc, to_addr, subject, body, thread_id, in_reply_to, references,
     """
     # folded headers from the original message may contain newlines, which
     # the email module rejects when re-setting them
-    in_reply_to = " ".join((in_reply_to or "").split())
-    references = " ".join((references or "").split())
+    in_reply_to = _clean_header_value(in_reply_to)
+    references = _clean_header_value(references)
+    to_addr = _clean_header_value(to_addr)
+    subject = _clean_header_value(subject)
     reply = EmailMessage()
     reply["To"] = to_addr
     if FROM_ADDRESS:
-        reply["From"] = FROM_ADDRESS
+        reply["From"] = _clean_header_value(FROM_ADDRESS)
     reply["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
     reply["Date"] = formatdate(localtime=True)
     capability = None

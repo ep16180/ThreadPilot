@@ -66,8 +66,12 @@ def verify(raw):
     for index, header in enumerate(signatures):
         try:
             fields = dkim.parse_tag_value(header)
+            if b"l" in fields:
+                # Reject body-length-limited signatures in strict mode so
+                # unsigned trailing content cannot be appended after verification.
+                continue
             signer_domain = _domain(fields.get(b"d", b"").decode("ascii"))
-            signed_headers = [item.lower() for item in re.split(
+            signed_headers = [item.strip().lower() for item in re.split(
                 br"\s*:\s*", fields.get(b"h", b""))]
             if signer_domain != from_domain or b"from" not in signed_headers:
                 continue

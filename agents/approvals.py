@@ -23,8 +23,8 @@ from pathlib import Path
 
 from core import command_auth, gmail, parse
 from core.config import (ALLOWED_SENDERS, AUTH_MODE, COMMAND_AUTH_TTL_SECONDS,
-                         COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, PROCESSED_LABEL,
-                         STATUS_LABELS, UI_LABELS)
+                         COMMAND_TOKEN, COMMAND_TOKEN_RECORDS, FROM_ADDRESS,
+                         PROCESSED_LABEL, STATUS_LABELS, UI_LABELS)
 from core.fsutil import ensure_private_dir, write_private
 
 log = logging.getLogger("email-agent")
@@ -181,9 +181,11 @@ class ApprovalsManager:
             except Exception:
                 log.exception("approvals: cannot fetch message %s", msg_id)
                 continue
-            sender = parseaddr(msg.get("From", ""))[1].lower()
+            sender = parse.extract_sender(msg)
             if sender not in ALLOWED_SENDERS:
                 continue  # our own updates, or non-allowlisted noise
+            if FROM_ADDRESS and sender == FROM_ADDRESS.lower():
+                continue  # daemon's own replies must never decide approvals
             text = parse.strip_quoted(parse.extract_body(msg)).strip()
             subject = " ".join(str(msg.get("Subject") or "").split())
             if AUTH_MODE == "strict":

@@ -169,6 +169,20 @@ def record_by_id(records, token_id, sender=None, now=None):
     return None
 
 
+def _ct_contains(haystack, needle):
+    hay = str(haystack or "").encode("utf-8")
+    ndl = str(needle or "").encode("utf-8")
+    if not ndl:
+        return True
+    if len(ndl) > len(hay):
+        return False
+    found = False
+    for idx in range(len(hay) - len(ndl) + 1):
+        if hmac.compare_digest(hay[idx:idx + len(ndl)], ndl):
+            found = True
+    return found
+
+
 def find_token(records, sender, body, subject):
     """Return ``(record, presented_token)`` for a valid active credential."""
     sender = normalize_sender(sender)
@@ -180,7 +194,9 @@ def find_token(records, sender, body, subject):
             continue
         legacy = record.get("legacy_token")
         if legacy:
-            if legacy in body or legacy in subject:
+            in_body = _ct_contains(body, legacy)
+            in_subject = _ct_contains(subject, legacy)
+            if in_body or in_subject:
                 return record, legacy
             continue
         for candidate in candidates:

@@ -24,7 +24,9 @@ def sandbox_home(cwd=None):
 
 def ensure_sandbox_home(cwd=None):
     home = sandbox_home(cwd)
-    home.mkdir(parents=True, exist_ok=True)
+    if home.is_symlink():
+        raise OSError(f"sandbox home must not be a symlink: {home}")
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(home, 0o700)
     return home
 

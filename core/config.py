@@ -121,6 +121,8 @@ def load_config(path=None):
             user_cfg = json.loads(config_path.read_text())
         except json.JSONDecodeError as exc:
             raise SystemExit(f"config.json is not valid JSON: {exc}")
+        if not isinstance(user_cfg, dict):
+            raise SystemExit("config.json must contain a JSON object")
         for key in user_cfg:
             if key.startswith("_") or key in DEFAULTS:
                 cfg[key] = user_cfg[key]
@@ -201,12 +203,26 @@ def load_config(path=None):
     # passes (a javascript: URL there would be a stored-XSS vector in every
     # recipient's mail)
     panel_url = str(cfg.get("panel_url") or "").strip()
-    if panel_url and not panel_url.lower().startswith(("http://", "https://")):
-        raise SystemExit("config.json: panel_url must start with http:// or "
-                         "https:// (or be empty)")
+    if panel_url:
+        if (any(ord(ch) <= 32 or ord(ch) == 127 for ch in panel_url)
+                or not panel_url.lower().startswith(("http://", "https://"))):
+            raise SystemExit("config.json: panel_url must start with http:// or "
+                             "https:// with no whitespace or control characters")
     if len(panel_url) > 500:
         raise SystemExit("config.json: panel_url is too long (max 500 characters)")
     cfg["panel_url"] = panel_url
+    for key in ("poll_seconds", "qwen_timeout", "terminal_timeout",
+                "max_messages_per_pass", "max_send_attempts"):
+        raw_num = cfg.get(key)
+        if isinstance(raw_num, bool):
+            raise SystemExit(f"config.json: {key} must be a positive integer")
+        try:
+            num = int(raw_num)
+        except (TypeError, ValueError, OverflowError):
+            raise SystemExit(f"config.json: {key} must be a positive integer")
+        if num < 1:
+            raise SystemExit(f"config.json: {key} must be at least 1")
+        cfg[key] = num
     for key in ("browser_enabled", "browser_allow_local", "browser_full_page"):
         cfg[key] = _as_bool(cfg[key])
     try:
@@ -326,31 +342,54 @@ _SANDBOX_RUNTIMES = {
     "docker", "podman", "bwrap", "firejail", "sandbox-exec",
     "systemd-run", "lxc", "incus",
 }
-def _root_mount(value):
-    """Return True for a bind mount whose source or destination is `/`."""
-    value = str(value).lower()
-    if value in {"/", "//"}:
+_DANGEROUS_CAPS = {
+    "all", "sys_admin", "cap_sys_admin", "sys_ptrace", "cap_sys_ptrace",
+    "dac_override", "cap_dac_override", "sys_module", "cap_sys_module",
+    "net_admin", "cap_net_admin",
+}
+_SENSITIVE_MOUNT_TARGETS = (
+    "/var/run/docker.sock", "/run/docker.sock",
+    "/var/run/podman/podman.sock", "/run/podman/podman.sock",
+)
+_DANGEROUS_MOUNT_PATHS = {"/", "//", "/proc", "/sys", "/dev", "/etc", "/root",
+                          "/boot", "/var/run", "/run"}
+
+
+def _dangerous_mount(value):
+    """Return True for host-root/system bind mounts or container-runtime sockets."""
+    value = str(value).strip().lower()
+    if value in _DANGEROUS_MOUNT_PATHS or any(sock in value for sock in _SENSITIVE_MOUNT_TARGETS):
         return True
     if "type=bind" in value:
         for field in value.split(","):
             key, separator, target = field.partition("=")
             if separator and key in {"src", "source", "dst", "target"} \
-                    and target in {"/", "//"}:
+                    and target in _DANGEROUS_MOUNT_PATHS:
                 return True
     parts = value.split(":")
-    if parts and parts[0] in {"/", "//"}:
+    if parts and parts[0] in _DANGEROUS_MOUNT_PATHS:
         return True
     return len(parts) > 1 and parts[1] in {"", "/", "//"}
+
+
+def _dangerous_user(value):
+    """Return True for root/uid-0 user specs including uid:gid forms."""
+    value = str(value).strip().lower()
+    if not value:
+        return False
+    user, _, group = value.partition(":")
+    return user in {"root", "0"} or group in {"root", "0"}
 
 
 def _sandbox_arg_pairs(command):
     """Yield normalized (flag, value) pairs for common CLI forms."""
     args = [str(arg) for arg in command[1:]]
     value_flags = {
-        "--network", "--pid", "--ipc", "--user", "--privileged",
-        "--cap-add", "--volume", "--bind", "--dev-bind", "-v", "--mount",
-        "--security-opt",
+        "--network", "--net", "--pid", "--ipc", "--uts", "--userns", "--cgroupns",
+        "--user", "-u", "--privileged", "--cap-add", "--volume", "-v",
+        "--mount", "--security-opt", "--device",
     }
+    two_arg_flags = {"--bind", "--dev-bind"}
     index = 0
     while index < len(args):
         arg = args[index]
@@ -358,9 +397,21 @@ def _sandbox_arg_pairs(command):
         if normalized.startswith("--") and "=" in normalized:
             key, value = normalized.split("=", 1)
             yield key, value
+        elif normalized in two_arg_flags:
+            if index + 1 < len(args):
+                yield normalized, args[index + 1].lower()
+            if index + 2 < len(args):
+                yield normalized, args[index + 2].lower()
+                index += 2
+            elif index + 1 < len(args):
+                index += 1
         elif normalized in value_flags and index + 1 < len(args):
             yield normalized, args[index + 1].lower()
             index += 1
+        elif normalized.startswith("-u") and len(normalized) > 2:
+            yield "-u", normalized[2:]
+        elif normalized.startswith("-v") and len(normalized) > 2:
+            yield "-v", normalized[2:]
         else:
             yield normalized, ""
         index += 1
@@ -376,18 +427,23 @@ def validate_sandbox_command(command=None):
         return ("sandbox_command must use an approved isolation runtime: "
                 + ", ".join(sorted(_SANDBOX_RUNTIMES)))
     for key, value in _sandbox_arg_pairs(command):
-        if "unconfined" in value:
+        if ("unconfined" in value or "no-new-privileges:false" in value
+                or "no-new-privileges=false" in value
+                or "label=disable" in value or "label:disable" in value):
             return "sandbox_command contains a dangerous isolation flag"
-        if key in {"--network", "--pid", "--ipc"} and value == "host":
+        if key in {"--network", "--net", "--pid", "--ipc", "--uts", "--userns", "--cgroupns"} \
+                and (value == "host" or value.startswith("container:")):
             return "sandbox_command contains a dangerous isolation flag"
-        if key == "--user" and value in {"root", "0"}:
+        if key in {"--user", "-u"} and _dangerous_user(value):
             return "sandbox_command contains a dangerous isolation flag"
         if key == "--privileged" and value not in {"false", "0", "no"}:
             return "sandbox_command contains a dangerous isolation flag"
-        if key == "--cap-add" and value == "all":
+        if key == "--device":
+            return "sandbox_command contains a dangerous isolation flag"
+        if key == "--cap-add" and value in _DANGEROUS_CAPS:
             return "sandbox_command contains a dangerous isolation flag"
         if key in {"--volume", "--bind", "--dev-bind", "-v", "--mount"} \
-                and _root_mount(value):
+                and _dangerous_mount(value):
             return "sandbox_command must not mount the host root filesystem"
     return None
 

@@ -177,6 +177,10 @@ def _as_mode(value):
 
 def _as_int(lo, hi):
     def check(value):
+        if isinstance(value, bool):
+            raise ValueError(f"must be a number between {lo} and {hi}")
+        if isinstance(value, float):
+            raise ValueError(f"must be a whole number between {lo} and {hi}")
         number = int(value)
         if not lo <= number <= hi:
             raise ValueError(f"must be a number between {lo} and {hi}")
@@ -294,15 +298,19 @@ def read_approvals(root):
     return out
 
 
-def tail_lines(path, count=200, chunk=65536):
-    """Last `count` lines of a file, read backwards (bounded memory)."""
+def tail_lines(path, count=200, chunk=65536, max_bytes=2 * 1024 * 1024):
+    """Last `count` lines of a regular non-symlink file (bounded memory)."""
     try:
-        with open(path, "rb") as handle:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(path), flags)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return []
             handle.seek(0, 2)
             position = handle.tell()
             buffer = b""
-            while position > 0 and buffer.count(b"\n") <= count:
-                read_size = min(chunk, position)
+            while position > 0 and buffer.count(b"\n") <= count and len(buffer) < max_bytes:
+                read_size = min(chunk, position, max_bytes - len(buffer))
                 position -= read_size
                 handle.seek(position)
                 buffer = handle.read(read_size) + buffer
@@ -314,18 +322,18 @@ def tail_lines(path, count=200, chunk=65536):
 
 def resolve_log_path(root, explicit=None):
     """Log file to snapshot: --log override, then config log_file, then the
-    newest *.log in the project root."""
+    newest *.log in the project root (symlinks skipped)."""
     if explicit:
         path = Path(explicit).expanduser()
-        return path if path.exists() else None
+        return path if path.exists() and not path.is_symlink() else None
     log_file = read_config_file(root).get("log_file")
     if log_file:
         path = Path(str(log_file)).expanduser()
         if not path.is_absolute():
             path = Path(root) / path
-        return path if path.exists() else None
+        return path if path.exists() and not path.is_symlink() else None
     root = Path(root)
-    logs = [p for p in root.glob("*.log") if p.is_file()]
+    logs = [p for p in root.glob("*.log") if not p.is_symlink() and p.is_file()]
     if not logs:
         return None
     return max(logs, key=lambda p: p.stat().st_mtime)
@@ -516,7 +524,9 @@ def _spawn_loop(root):
     env["PATH"] = (f"{Path.home()}/.opencode/bin:/opt/homebrew/bin:"
                    f"/usr/local/bin:/usr/bin:/bin")
     log_path = touch_private(root / "agent.log")
-    with open(log_path, "ab") as log:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    log_fd = os.open(str(log_path), flags, 0o600)
+    with os.fdopen(log_fd, "ab") as log:
         subprocess.Popen([str(py), "loop.py"], cwd=str(root), env=env,
                          stdout=log, stderr=log, start_new_session=True)
 
@@ -666,27 +676,29 @@ def check_latest_release(root, timeout=8):
     """Best-effort: (current, latest, available) against the GitHub releases
     feed. `available` is None when the check or comparison fails (offline)."""
     import urllib.request
+    repo = _update_repo(root)
     current, latest = None, None
     version_file = Path(root) / "VERSION"
     if version_file.exists():
         current = version_file.read_text().strip() or None
-    try:
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{_update_repo(root)}/releases/latest",
-            headers={"User-Agent": "admin-panel",
-                     "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            latest = str(json.loads(response.read().decode())
-                         .get("tag_name") or "").strip() or None
-    except Exception:
-        latest = None
+    if core_version._REPO_RE.fullmatch(repo):
+        try:
+            request = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers={"User-Agent": "admin-panel",
+                         "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                latest = str(json.loads(response.read().decode())
+                             .get("tag_name") or "").strip() or None
+        except Exception:
+            latest = None
     available = None
     if latest and current:
         key_new, key_cur = _version_key(latest), _version_key(current)
         if key_new and key_cur:
             available = key_new > key_cur
     return {"current": current, "latest": latest, "available": available,
-            "repo": _update_repo(root)}
+            "repo": repo}
 
 
 def run_update(root, dry_run=False):
@@ -829,6 +841,9 @@ def cookie_value(header, name):
     return None
 
 
+_MAX_SESSIONS = 256
+
+
 def issue_session():
     token = secrets.token_urlsafe(32)
     now = time.time()
@@ -837,6 +852,9 @@ def issue_session():
                    if now - rec["issued"] > SESSION_TTL]
         for old in expired:
             del _sessions[old]
+        while len(_sessions) >= _MAX_SESSIONS:
+            oldest = min(_sessions, key=lambda t: _sessions[t]["issued"])
+            del _sessions[oldest]
         # every session carries its own CSRF token: mutating POSTs must echo
         # it back in an X-CSRF-Token header. A sandboxed preview iframe can
         # neither read it (opaque origin) nor set custom headers without a
@@ -900,6 +918,9 @@ def check_password(expected, provided):
                                str(provided or "").strip().encode("utf-8"))
 
 
+_FAILURE_MAX_ENTRIES = 4096
+
+
 def login_throttled(ip, now=None):
     now = now if now is not None else time.time()
     with _throttle_lock:
@@ -919,6 +940,9 @@ def note_login_failure(ip):
             record[0] += 1
             record[1] = now
         else:
+            if len(_failures) >= _FAILURE_MAX_ENTRIES:
+                oldest = min(_failures, key=lambda k: _failures[k][1])
+                del _failures[oldest]
             _failures[ip] = [1, now]
 
 
@@ -951,7 +975,7 @@ def cleared_cookie():
 
 PREVIEW_MAX_FILE = 10 * 1024 * 1024
 PREVIEW_LIST_LIMIT = 2000
-PREVIEW_CSP = "sandbox allow-scripts"
+PREVIEW_CSP = "sandbox allow-scripts; form-action 'none'; base-uri 'none'; connect-src 'none'"
 PREVIEW_MIME_TYPES = {
     ".html": "text/html",
     ".htm": "text/html",
@@ -1183,7 +1207,7 @@ def _render_listing(rel, entries):
     rows = []
     if rel_parts:
         parent = str(Path(rel).parent)
-        up = "/preview/" + "/".join(quote(seg) for seg in parent.split("/") if seg)
+        up = "/preview/" + "/".join(quote(seg, safe="") for seg in parent.split("/") if seg)
         rows.append(f'<li><a href="{up or "/preview/"}">↑ ..</a></li>')
     shown = 0
     for name, kind, size in entries:
@@ -1191,7 +1215,7 @@ def _render_listing(rel, entries):
         if shown > PREVIEW_LIST_LIMIT:
             rows.append('<li class="muted">… more entries omitted</li>')
             break
-        href = "/preview/" + "/".join(quote(seg) for seg in rel_parts + [name])
+        href = "/preview/" + "/".join(quote(seg, safe="") for seg in rel_parts + [name])
         if kind == "dir":
             meta = '<span class="t">dir</span>'
         elif kind == "link":
@@ -1297,6 +1321,15 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        extra_names = {name.lower() for name, _ in validated_extra}
+        if "x-content-type-options" not in extra_names:
+            self.send_header("X-Content-Type-Options", "nosniff")
+        if "referrer-policy" not in extra_names:
+            self.send_header("Referrer-Policy", "no-referrer")
+        if "content-security-policy" not in extra_names:
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        if "x-frame-options" not in extra_names:
+            self.send_header("X-Frame-Options", "DENY")
         for name, value in validated_extra:
             self.send_header(name, value)
         self.end_headers()
@@ -1324,7 +1357,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return None, ({"error": f"body must be 1..{limit} bytes"}, 400)
         try:
             return json.loads(self.rfile.read(length)), None
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
             return None, ({"error": "body must be JSON"}, 400)
 
     def _handle_login(self):
@@ -1514,8 +1547,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 })
             else:
                 self._json({"error": "not found"}, 404)
-        except OSError as exc:
-            self._json({"error": f"server error: {exc}"}, 500)
+        except OSError:
+            log.exception("panel GET %s failed", route)
+            self._json({"error": "server error"}, 500)
 
     def do_POST(self):
         route = urlparse(self.path).path

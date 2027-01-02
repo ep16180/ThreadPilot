@@ -107,6 +107,7 @@ def _help(ctx, args):
 
 LIST_LIMIT = 200       # aligned window: everything /opencode can show, /resume accepts
 LISTING_TTL = 900      # seconds a /opencode snapshot stays valid for /resume <n>
+_MAX_CACHE_ENTRIES = 256
 
 # thread_id -> (rows, ts): binds /resume <n> to the listing the user actually
 # saw, so a reorder between the two commands cannot attach the wrong session
@@ -114,6 +115,17 @@ _listing_cache = {}
 # same snapshot binding for /agents and /models number switches
 _agent_listing_cache = {}
 _model_listing_cache = {}
+
+
+def _cache_listing(cache, key, rows):
+    now = time.time()
+    expired = [k for k, (_, ts) in cache.items() if now - ts > LISTING_TTL]
+    for k in expired:
+        cache.pop(k, None)
+    if key not in cache and len(cache) >= _MAX_CACHE_ENTRIES:
+        oldest = min(cache, key=lambda k: cache[k][1])
+        cache.pop(oldest, None)
+    cache[key] = (rows, now)
 
 
 def _attached_ids(ctx):
@@ -145,7 +157,7 @@ def _opencode(ctx, args):
         rows = lister(limit)
     except Exception as exc:
         return tui.render_plain_notice(f"could not list sessions: {exc}")
-    _listing_cache[ctx.thread_id] = (rows, time.time())
+    _cache_listing(_listing_cache, ctx.thread_id, rows)
     return tui.render_opencode_sessions(rows, _attached_ids(ctx))
 
 
@@ -291,7 +303,7 @@ def _agents(ctx, args):
         except Exception as exc:
             return tui.render_plain_notice(f"could not list agents: {exc}")
         primary, subagents = _split_agents(rows)
-        _agent_listing_cache[ctx.thread_id] = (primary, time.time())
+        _cache_listing(_agent_listing_cache, ctx.thread_id, primary)
         entry = sessions.session_info(ctx.thread_sessions.get(ctx.thread_id))
         return tui.render_agents(primary, subagents, current=entry.get("agent"),
                                  default=_default_agent(ctx))
@@ -358,7 +370,7 @@ def _models(ctx, args):
             rows = lister()
         except Exception as exc:
             return tui.render_plain_notice(f"could not list models: {exc}")
-        _model_listing_cache[ctx.thread_id] = (rows, time.time())
+        _cache_listing(_model_listing_cache, ctx.thread_id, rows)
         entry = sessions.session_info(ctx.thread_sessions.get(ctx.thread_id))
         override = entry.get("model")
         default = _default_model(ctx)
