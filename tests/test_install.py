@@ -81,14 +81,14 @@ if [ "${1:-}" = "-c" ]; then
 fi
 exit 0
 """)
-        archive_src = root / "archive-src" / "email-to-computer-1.11.0"
+        archive_src = root / "archive-src" / "ThreadPilot-1.11.0"
         archive_src.mkdir(parents=True)
         (archive_src / "loop.py").write_text("")
         (archive_src / "VERSION").write_text("1.11.0\n")
         self.archive = root / "archive.tar.gz"
         with tarfile.open(self.archive, "w:gz") as tar:
-            tar.add(archive_src / "loop.py", arcname="email-to-computer-1.11.0/loop.py")
-            tar.add(archive_src / "VERSION", arcname="email-to-computer-1.11.0/VERSION")
+            tar.add(archive_src / "loop.py", arcname="ThreadPilot-1.11.0/loop.py")
+            tar.add(archive_src / "VERSION", arcname="ThreadPilot-1.11.0/VERSION")
         self.archive_hash = hashlib.sha256(self.archive.read_bytes()).hexdigest()
 
     def tearDown(self):

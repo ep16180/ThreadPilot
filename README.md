@@ -708,6 +708,25 @@ python admin/panel.py --root <dir>    # serve a different install's data
 python admin/panel.py --port 9000     # change the port
 ```
 
+### Command-line interface
+
+From the installation directory, use either `threadpilot` or its `tp` alias:
+
+```sh
+./threadpilot status
+./tp status                 # alias
+./tp health
+./tp panel status
+./tp daemon status
+./tp --json status
+```
+
+This first version is read-only: it reports status and installation health without
+starting or stopping processes. Use `--root <dir>` to inspect another install and
+`--json` for machine-readable output. Configuration values and secrets are never
+printed. Panel and daemon control remain available through the panel and the
+terminal commands below.
+
 ### Post-install daemon controls
 
 The recommended post-install state is **admin panel running** and **email daemon
@@ -842,8 +861,11 @@ raw fence source, so non-HTML clients lose nothing but styling.
 ## Project layout
 
 ```
-email-agent/
+ThreadPilot/
 ├── loop.py            # thin orchestrator (poll → dispatch → reply)
+├── threadpilot         # read-only CLI entry point
+├── tp                  # alias for threadpilot
+├── threadpilot_cli.py  # CLI implementation
 ├── core/              # generic email machinery — no agent knowledge
 │   ├── config.py      #   config.json loading, runtime paths, constants
 │   ├── budgets.py     #   resource-limit validation, caps, usage accounting
