@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the read-only ThreadPilot CLI and its tp alias."""
+"""Tests for the ThreadPilot CLI, its tp alias, and process controls."""
 import contextlib
 import io
 import json
@@ -21,6 +21,8 @@ class CliTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         (self.root / ".venv" / "bin").mkdir(parents=True)
+        (self.root / "admin").mkdir()
+        (self.root / "admin" / "panel.py").write_text("")
         (self.root / "VERSION").write_text("1.12.3\n")
         (self.root / "requirements.lock").write_text("")
         python = self.root / ".venv" / "bin" / "python"
@@ -122,6 +124,132 @@ class CliTests(unittest.TestCase):
             code, output, error = self.invoke("--json", "panel", "status")
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)["panel"]["pids"], [123])
+
+    def test_panel_start_dry_run_is_safe(self):
+        with mock.patch.object(cli, "panel_processes", return_value=[]), \
+                mock.patch.object(cli.panel, "panel_password", return_value="secret"), \
+                mock.patch.object(cli.subprocess, "Popen") as popen:
+            code, output, error = self.invoke(
+                "--json", "panel", "start", "--tailscale", "--dry-run",
+            )
+        self.assertEqual(code, 0, error)
+        report = json.loads(output)
+        self.assertTrue(report["dry_run"])
+        self.assertIn("--tailscale", report["planned"][0])
+        popen.assert_not_called()
+
+    def test_panel_start_requires_password(self):
+        with mock.patch.object(cli, "panel_processes", return_value=[]), \
+                mock.patch.object(cli.panel, "panel_password", return_value=""), \
+                mock.patch.object(cli.subprocess, "Popen") as popen:
+            code, output, error = self.invoke("--json", "panel", "start")
+        self.assertEqual(code, 1, output + error)
+        self.assertFalse(json.loads(output)["ok"])
+        popen.assert_not_called()
+
+    def test_panel_stop_dry_run_does_not_kill(self):
+        with mock.patch.object(cli, "panel_processes", return_value=[123]), \
+                mock.patch.object(cli.os, "kill") as kill:
+            code, output, error = self.invoke(
+                "--json", "panel", "stop", "--dry-run",
+            )
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["planned"], [["kill", "123"]])
+        kill.assert_not_called()
+
+    def test_daemon_controls_use_existing_dry_runner(self):
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action), mock.patch.object(
+                cli.panel, "run_daemon_action",
+                return_value=(True, "dry-run", [["launchctl", "status"]]),
+            ) as run:
+                code, output, error = self.invoke(
+                    "--json", "daemon", action, "--dry-run",
+                )
+                self.assertEqual(code, 0, error)
+                self.assertTrue(json.loads(output)["dry_run"])
+                run.assert_called_once_with(action, self.root.resolve(), dry_run=True)
+
+    def test_panel_start_and_stop_with_mocks(self):
+        process = mock.Mock(pid=123)
+        process.poll.return_value = None
+        with mock.patch.object(cli, "panel_processes", side_effect=[[], [123]]), \
+                mock.patch.object(cli.panel, "panel_password", return_value="secret"), \
+                mock.patch.object(cli.subprocess, "Popen", return_value=process):
+            code, output, error = self.invoke(
+                "--json", "panel", "start", "--port", "9000",
+            )
+        self.assertEqual(code, 0, output + error)
+        self.assertEqual(json.loads(output)["pid"], 123)
+        with mock.patch.object(cli, "panel_processes", side_effect=[[123], []]), \
+                mock.patch.object(cli.os, "kill") as kill:
+            code, output, error = self.invoke("--json", "panel", "stop")
+        self.assertEqual(code, 0, output + error)
+        kill.assert_called_once_with(123, cli.signal.SIGTERM)
+
+    def test_forced_color_status_and_actions(self):
+        with mock.patch.object(
+            cli.panel, "daemon_status",
+            return_value={"running": True, "pids": [42]},
+        ), mock.patch.object(cli, "panel_processes", return_value=[]):
+            code, output, error = self.invoke("--color", "always", "status")
+        self.assertEqual(code, 0, error)
+        self.assertIn("\x1b[32mrunning\x1b[0m", output)
+        self.assertIn("\x1b[33mstopped\x1b[0m", output)
+        self.assertIn("\x1b[34mversion\x1b[0m", output)
+        with mock.patch.object(cli, "panel_processes", return_value=[123]):
+            code, output, error = self.invoke(
+                "--color", "always", "panel", "status",
+            )
+        self.assertIn("\x1b[32mrunning\x1b[0m", output)
+        with mock.patch.object(cli, "panel_processes", return_value=[123]):
+            code, output, error = self.invoke(
+                "--color", "always", "panel", "stop", "--dry-run",
+            )
+        self.assertIn("\x1b[36mdry-run\x1b[0m", output)
+        self.assertIn("\x1b[36mdry-run: \x1b[0m", output)
+        with mock.patch.object(cli, "panel_processes", return_value=[]), \
+                mock.patch.object(cli.panel, "panel_password", return_value=""):
+            code, output, error = self.invoke(
+                "--color", "always", "panel", "start",
+            )
+        self.assertEqual(code, 1, output + error)
+        self.assertIn("\x1b[31mpanel_password is not set\x1b[0m", output)
+
+    def test_color_health_and_plain_json_help(self):
+        code, output, error = self.invoke("--color", "always", "health")
+        self.assertEqual(code, 0, output + error)
+        self.assertIn("\x1b[32mok\x1b[0m", output)
+        self.config.chmod(0o644)
+        code, output, error = self.invoke("--color", "always", "health")
+        self.assertEqual(code, 1, output + error)
+        self.assertIn("\x1b[31mfailed\x1b[0m", output)
+        self.assertIn("\x1b[31mFAIL", output)
+        code, output, error = self.invoke(
+            "--color", "always", "--json", "health",
+        )
+        self.assertNotIn("\x1b[", output)
+        json.loads(output)
+        code, output, error = self.invoke("--color", "always", "help")
+        self.assertNotIn("\x1b[", output)
+        code, output, error = self.invoke("--color", "never", "health")
+        self.assertNotIn("\x1b[", output)
+
+    def test_help_subcommand_and_topics(self):
+        code, output, error = self.invoke("help")
+        self.assertEqual(code, 0, error)
+        self.assertIn("usage:", output)
+        self.assertIn("panel", output)
+        code, output, error = self.invoke("help", "panel", "start")
+        self.assertEqual(code, 0, error)
+        self.assertIn("--tailscale", output)
+        self.assertIn("--dry-run", output)
+        code, output, error = self.invoke("help", "daemon", "restart")
+        self.assertEqual(code, 0, error)
+        self.assertIn("--dry-run", output)
+        code, output, error = self.invoke("help", "not-a-command")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown help topic", error)
 
     def test_threadpilot_and_tp_entry_points(self):
         for name in ("threadpilot", "tp"):

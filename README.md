@@ -113,7 +113,7 @@ curl -fsSL https://raw.githubusercontent.com/ep16180/ThreadPilot/main/install.sh
 The installer first checks pre-install dependencies with animated status indicators and
 `✓`/`✗` icons, then shows an interactive component selector for the core app, browser
 capture, daemon service, and Google OAuth. It includes OpenCode CLI and auth-store
-prechecks, downloads the pinned `v1.12.3` release archive with a progress bar, verifies
+prechecks, downloads the pinned `v1.12.4` release archive with a progress bar, verifies
 its SHA-256 against the release’s `SHA256SUMS` asset, installs Python dependencies and
 optional Chromium, scaffolds `config.json`,
 and guides Google OAuth and service setup. It preserves existing configuration files and
@@ -710,22 +710,46 @@ python admin/panel.py --port 9000     # change the port
 
 ### Command-line interface
 
-From the installation directory, use either `threadpilot` or its `tp` alias:
+From any directory, use either `threadpilot` or its `tp` alias:
 
 ```sh
-./threadpilot status
-./tp status                 # alias
-./tp health
-./tp panel status
-./tp daemon status
-./tp --json status
+threadpilot status
+tp status                   # alias
+tp health
+tp panel status
+tp panel start --tailscale
+tp panel stop
+tp daemon status
+tp daemon start --dry-run
+tp daemon stop
+tp daemon restart --dry-run
+tp --json status
+tp help
+tp help panel start
 ```
 
-This first version is read-only: it reports status and installation health without
-starting or stopping processes. Use `--root <dir>` to inspect another install and
-`--json` for machine-readable output. Configuration values and secrets are never
-printed. Panel and daemon control remain available through the panel and the
-terminal commands below.
+To make the commands available on `PATH`, link them into a user bin directory:
+
+```sh
+repo="$HOME/local-ai/ThreadPilot"
+mkdir -p "$HOME/.local/bin"
+ln -s "$repo/threadpilot" "$HOME/.local/bin/threadpilot"
+ln -s "$repo/tp" "$HOME/.local/bin/tp"
+```
+
+`panel start` launches a background panel and writes a private `panel.log` (`0600`).
+`panel stop` targets only panel processes belonging to the selected installation.
+Daemon controls reuse the existing launchd/process safety checks. Add `--dry-run`
+to preview an action without changing state. Use `--root <dir>` to select another
+install and `--json` for machine-readable output. Configuration values and secrets
+are never printed. Use `tp help` for general help or `tp help <command>` for a
+command-specific topic.
+
+Human output uses consistent colors: blue for informational labels, green for
+running/OK, red for failures, yellow for warnings/stopped states, and cyan for
+dry-run output. Colors are automatic on TTYs; use `--color always` or
+`--color never` to override them, and `NO_COLOR` disables automatic colors.
+JSON and help output remain plain.
 
 ### Post-install daemon controls
 
@@ -909,7 +933,7 @@ never touch Gmail internals or another backend's code.
 
 Runtime artifacts (all gitignored): `credentials.json`, `token.json`, `config.json`,
 `sessions.json` (thread→session map), `send_pending.json` (undelivered replies awaiting
-retry), `agent.log`, `attachments/`.
+retry), `agent.log`, `panel.log`, `attachments/`.
 
 ## Disclaimer
 
