@@ -8,10 +8,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from . import budgets, command_tokens
+from . import budgets, command_tokens, permissions
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_FILE = ROOT / "config.json"
@@ -49,7 +50,15 @@ DEFAULTS = {
     "opencode_args": [],         # extra CLI args appended to every opencode run
     "opencode_timeout": None,    # agent-run timeout; defaults to qwen_timeout
     "opencode_auto_approve": False,  # email runs never pass --auto
-    "sandbox_command": [],       # required prefix for agent/terminal processes
+    "sandbox_command": [],       # custom isolation wrapper (legacy/advanced)
+    # Global permission policy. Channel overrides are optional and inherit
+    # this value when null. Only the local CLI/admin panel may change these.
+    "permission_level": "custom",
+    "agent_permission_level": None,
+    "terminal_permission_level": None,
+    "seatbelt_profile": "",
+    "vm_command": [],
+    "thread_permission_approval": False,
     "terminal_timeout": 120,     # seconds a /terminal-mode command may run;
                                  # afterwards the whole process group is killed
     "max_cost_per_run": None,     # optional global hard cap per agent run
@@ -169,6 +178,25 @@ def load_config(path=None):
             or any(not isinstance(part, str) or not part.strip() for part in sandbox)):
         raise SystemExit("config.json: sandbox_command must be a list of non-empty strings")
     cfg["sandbox_command"] = sandbox
+    try:
+        cfg["permission_level"] = permissions.normalize_level(
+            cfg.get("permission_level") or "custom")
+        for key in ("agent_permission_level", "terminal_permission_level"):
+            cfg[key] = permissions.normalize_optional_level(cfg.get(key))
+    except ValueError as exc:
+        raise SystemExit(f"config.json: {exc}")
+    profile = cfg.get("seatbelt_profile") or ""
+    if not isinstance(profile, str):
+        raise SystemExit("config.json: seatbelt_profile must be a path string")
+    cfg["seatbelt_profile"] = profile.strip()
+    vm_command = cfg.get("vm_command") or []
+    if (not isinstance(vm_command, (list, tuple))
+            or any(not isinstance(part, str) or not part.strip()
+                   for part in vm_command)):
+        raise SystemExit("config.json: vm_command must be a list of non-empty strings")
+    cfg["vm_command"] = list(vm_command)
+    cfg["thread_permission_approval"] = _as_bool(
+        cfg.get("thread_permission_approval", False))
     if auth_mode == "shared" and not str(cfg.get("command_token") or "").strip():
         raise SystemExit("config.json: auth_mode=shared requires command_token")
     try:
@@ -287,6 +315,12 @@ APPROVAL_TIMEOUT = int(CFG["approval_timeout"])
 OPENCODE_TIMEOUT = int(CFG["opencode_timeout"] or CFG["qwen_timeout"])
 OPENCODE_AUTO_APPROVE = _as_bool(CFG["opencode_auto_approve"])
 SANDBOX_COMMAND = tuple(CFG.get("sandbox_command") or [])
+PERMISSION_LEVEL = CFG["permission_level"]
+AGENT_PERMISSION_LEVEL = CFG["agent_permission_level"] or PERMISSION_LEVEL
+TERMINAL_PERMISSION_LEVEL = CFG["terminal_permission_level"] or PERMISSION_LEVEL
+SEATBELT_PROFILE = CFG["seatbelt_profile"]
+VM_COMMAND = tuple(CFG["vm_command"])
+THREAD_PERMISSION_APPROVAL = CFG["thread_permission_approval"]
 TERMINAL_TIMEOUT = int(CFG.get("terminal_timeout") or 120)
 MAX_COST_PER_RUN = CFG["max_cost_per_run"]
 MAX_TOKENS_PER_RUN = CFG["max_tokens_per_run"]
@@ -392,6 +426,93 @@ def validate_sandbox_command(command=None):
     return None
 
 
+def _admin_permission_error():
+    """Return an error unless the current macOS user has admin privileges."""
+    if sys.platform != "darwin":
+        return "admin permission is only available on macOS"
+    if os.getuid() == 0:
+        return None
+    try:
+        result = subprocess.run(["id", "-Gn"], capture_output=True, text=True,
+                                timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is not None and result.returncode == 0 \
+            and "admin" in result.stdout.split():
+        return None
+    return "admin permission requires the daemon to run as a macOS admin user"
+
+
+def validate_permission_profile(level, channel="agent", sandbox_command=None,
+                                seatbelt_profile=None, vm_command=None,
+                                verify=False):
+    """Validate an effective permission profile without printing secrets.
+
+    ``verify=True`` performs harmless runtime checks (noninteractive sudo and
+    Seatbelt profile loading) during daemon startup.  The per-message path uses
+    ``verify=False`` to avoid repeatedly invoking those checks.
+    """
+    if channel not in permissions.CHANNELS:
+        return f"unknown execution channel {channel!r}"
+    try:
+        level = permissions.normalize_level(level)
+    except ValueError as exc:
+        return str(exc)
+    if level == "custom":
+        command = SANDBOX_COMMAND if sandbox_command is None else sandbox_command
+        return validate_sandbox_command(command)
+    if level == "user":
+        return None
+    if level == "admin":
+        return _admin_permission_error()
+    if level == "root":
+        sudo = shutil.which("sudo")
+        if not sudo:
+            return "root permission requires sudo on PATH"
+        if verify:
+            try:
+                result = subprocess.run([sudo, "-n", "true"], capture_output=True,
+                                        text=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                result = None
+            if result is None or result.returncode != 0:
+                return ("root permission requires noninteractive sudo; "
+                        "configure passwordless sudo or a cached credential")
+        return None
+    if level == "seatbelt":
+        profile = SEATBELT_PROFILE if seatbelt_profile is None else seatbelt_profile
+        if not profile:
+            return "seatbelt permission requires seatbelt_profile"
+        profile_path = Path(profile).expanduser()
+        if not profile_path.is_file():
+            return f"seatbelt profile is not a readable file: {profile_path}"
+        sandbox = shutil.which("sandbox-exec")
+        if not sandbox:
+            return "seatbelt permission requires sandbox-exec on macOS"
+        if verify:
+            try:
+                result = subprocess.run(
+                    [sandbox, "-f", str(profile_path), "/usr/bin/true"],
+                    capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                result = None
+            if result is None or result.returncode != 0:
+                return "seatbelt profile could not be loaded; verify its syntax"
+        return None
+    if level == "vm":
+        command = VM_COMMAND if vm_command is None else vm_command
+        if not command:
+            return "vm permission requires vm_command"
+        if not isinstance(command, (list, tuple)):
+            return "vm_command must be a list of non-empty strings"
+        if any(not isinstance(part, str) or not part.strip() for part in command):
+            return "vm_command must be a list of non-empty strings"
+        if not shutil.which(command[0]):
+            return f"vm command executable is not available: {command[0]}"
+        return None
+    return f"unknown permission level {level!r}"
+
+
 def execution_security_errors():
     """Return startup errors for insecure agent/terminal execution settings."""
     errors = []
@@ -413,8 +534,14 @@ def execution_security_errors():
     if any(str(arg).split("=", 1)[0] == "--auto"
            for arg in CFG.get("opencode_args") or []):
         errors.append("opencode_args must not include --auto")
-    if AGENT_ENABLED or TERMINAL_ENABLED:
-        sandbox_error = validate_sandbox_command()
-        if sandbox_error:
-            errors.append(sandbox_error)
+    if AGENT_ENABLED:
+        error = validate_permission_profile(AGENT_PERMISSION_LEVEL, "agent",
+                                            verify=True)
+        if error:
+            errors.append(error)
+    if TERMINAL_ENABLED:
+        error = validate_permission_profile(TERMINAL_PERMISSION_LEVEL, "terminal",
+                                            verify=True)
+        if error and error not in errors:
+            errors.append(error)
     return errors

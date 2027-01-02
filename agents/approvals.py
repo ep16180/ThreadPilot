@@ -114,7 +114,11 @@ class ApprovalsManager:
             tool_input = request.get("tool_input") or {}
             if not isinstance(tool_input, dict):
                 tool_input = {}
-            if request.get("tool_name") == "terminal":
+            if request.get("tool_name") == "agent":
+                detail = str(tool_input.get("request") or "agent request")
+                if len(detail) > 8000:
+                    detail = detail[:8000] + "\n...[request truncated]"
+            elif request.get("tool_name") == "terminal":
                 # the full command must be visible before a YES: a silent
                 # prefix truncation could approve unseen command text
                 command = str(tool_input.get("command") or "")

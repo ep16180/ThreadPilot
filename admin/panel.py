@@ -71,6 +71,7 @@ ROOT = Path.cwd()
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
 from core import version as core_version
+from core import permissions as permission_mod
 from core.fsutil import touch_private, write_private
 from core.privacy import PrivacyFormatter
 
@@ -88,6 +89,13 @@ DEFAULTS = {
     "terminal_enabled": True,
     "agent_cwd": "~/email-agent-workspace",
     "permission_mode": "bypass_permissions",
+    "sandbox_command": [],
+    "permission_level": "custom",
+    "agent_permission_level": None,
+    "terminal_permission_level": None,
+    "seatbelt_profile": "",
+    "vm_command": [],
+    "thread_permission_approval": False,
     "qwen_bin": "qwen",
     "qwen_timeout": 900,
     "opencode_bin": "opencode",
@@ -175,6 +183,27 @@ def _as_mode(value):
     return value
 
 
+def _as_permission(value):
+    return permission_mod.normalize_level(value)
+
+
+def _as_optional_permission(value):
+    return permission_mod.normalize_optional_level(value)
+
+
+def _as_path(value):
+    if not isinstance(value, str):
+        raise ValueError("expected a path string")
+    return value.strip()
+
+
+def _as_string_list(value):
+    if (not isinstance(value, (list, tuple))
+            or any(not isinstance(part, str) or not part.strip() for part in value)):
+        raise ValueError("expected a list of non-empty strings")
+    return list(value)
+
+
 def _as_int(lo, hi):
     def check(value):
         number = int(value)
@@ -187,6 +216,13 @@ def _as_int(lo, hi):
 EDITABLE_FLAGS = {
     "agent_enabled": _as_bool,
     "terminal_enabled": _as_bool,
+    "permission_level": _as_permission,
+    "agent_permission_level": _as_optional_permission,
+    "terminal_permission_level": _as_optional_permission,
+    "seatbelt_profile": _as_path,
+    "vm_command": _as_string_list,
+    "thread_permission_approval": _as_bool,
+    "sandbox_command": _as_string_list,
     "email_images": _as_bool,
     "agent_approval_mode": _as_mode,
     "terminal_approval_mode": _as_mode,
@@ -230,6 +266,20 @@ def config_view(root):
         token = file_cfg.get(key)
         view[key] = redact_secret(token)
         view[key + "_set"] = bool(token)
+    try:
+        view["permission_level"] = permission_mod.normalize_level(
+            view.get("permission_level") or "custom")
+        view["agent_permission_level"] = permission_mod.normalize_optional_level(
+            view.get("agent_permission_level"))
+        view["terminal_permission_level"] = permission_mod.normalize_optional_level(
+            view.get("terminal_permission_level"))
+        view["effective_agent_permission_level"] = permission_mod.effective_level(
+            effective, "agent")
+        view["effective_terminal_permission_level"] = permission_mod.effective_level(
+            effective, "terminal")
+    except ValueError:
+        view["effective_agent_permission_level"] = "invalid"
+        view["effective_terminal_permission_level"] = "invalid"
     return view
 
 
@@ -398,16 +448,35 @@ def build_status(root, log_path=None):
 
 
 _flags_lock = threading.Lock()
+_PERMISSION_KEYS = frozenset({
+    "permission_level", "agent_permission_level", "terminal_permission_level",
+    "seatbelt_profile", "vm_command", "thread_permission_approval",
+    "sandbox_command", "agent_enabled", "terminal_enabled",
+})
+_PERMISSION_PROFILE_KEYS = frozenset({
+    "permission_level", "agent_permission_level", "terminal_permission_level",
+    "seatbelt_profile", "vm_command", "sandbox_command",
+})
 
 
-def write_flags(root, patch):
-    """Validate + apply an /api/flags patch to config.json (atomic, 0600).
-    Returns (changes, error). Locked: concurrent writers must not interleave
-    the read-modify-write (ThreadingHTTPServer serves requests in threads)."""
+def write_flags(root, patch, restart=False):
+    """Validate + apply a config patch atomically (mode 0600).
+
+    When ``restart`` is requested for an execution-policy key, restart a
+    running daemon so every existing session immediately uses the new policy.
+    Returns ``(changes, error)``; a saved config with a failed restart is
+    reported as an error rather than silently leaving the old policy active.
+    """
     if not isinstance(patch, dict) or not patch:
         return {}, "body must be a non-empty JSON object"
     with _flags_lock:
-        return _write_flags_unlocked(root, patch)
+        changes, error = _write_flags_unlocked(root, patch)
+        if error or not restart or not _PERMISSION_KEYS.intersection(changes):
+            return changes, error
+        ok, message, _ = _restart_after_permission_change(root)
+        if not ok:
+            return changes, f"configuration saved, but daemon restart failed: {message}"
+        return changes, None
 
 
 def _write_flags_unlocked(root, patch):
@@ -425,10 +494,47 @@ def _write_flags_unlocked(root, patch):
         except (TypeError, ValueError) as exc:
             return {}, f"{key}: {exc}"
     updated = dict(current)
+    if "permission_level" in changes and not any(
+            key in patch for key in ("agent_permission_level",
+                                     "terminal_permission_level")):
+        # A global panel selection is a true global set, not an inherited
+        # value hidden behind stale channel overrides.
+        updated["agent_permission_level"] = None
+        updated["terminal_permission_level"] = None
+        changes["agent_permission_level"] = None
+        changes["terminal_permission_level"] = None
     for key, value in changes.items():
         log.info("config flag: %s: %r -> %r", key,
                  current.get(key, DEFAULTS.get(key)), value)
     updated.update(changes)
+    if _PERMISSION_PROFILE_KEYS.intersection(patch):
+        # Validate the merged policy before committing it.  The daemon performs
+        # the stronger runtime checks again at startup.
+        from core import config as core_config
+        if "permission_level" in patch:
+            channels = ("agent", "terminal")
+        elif "agent_permission_level" in patch:
+            channels = ("agent",)
+        elif "terminal_permission_level" in patch:
+            channels = ("terminal",)
+        else:
+            channels = tuple(
+                channel for channel in ("agent", "terminal")
+                if (permission_mod.effective_level(updated, channel) == "seatbelt"
+                    and "seatbelt_profile" in patch)
+                or (permission_mod.effective_level(updated, channel) == "vm"
+                    and "vm_command" in patch)
+                or (permission_mod.effective_level(updated, channel) == "custom"
+                    and "sandbox_command" in patch))
+        for channel in channels:
+            level = permission_mod.effective_level(updated, channel)
+            error = core_config.validate_permission_profile(
+                level, channel,
+                sandbox_command=updated.get("sandbox_command", []),
+                seatbelt_profile=updated.get("seatbelt_profile", ""),
+                vm_command=updated.get("vm_command", []))
+            if error:
+                return {}, f"{channel} permission: {error}"
     write_private(path, json.dumps(updated, indent=2) + "\n")
     return changes, None
 
@@ -641,6 +747,13 @@ def run_daemon_action(action, root, dry_run=False):
         ok = bool(_loop_pids(root)) or _service_loaded()
         return ok, ("started" if ok else "start issued; not detected yet — check agent.log"), planned
     return True, "restarted", planned
+
+
+def _restart_after_permission_change(root):
+    """Restart only a running daemon; a stopped daemon applies config on start."""
+    if not (_loop_pids(root) or _service_loaded()):
+        return True, "not running; applies on next start", []
+    return run_daemon_action("restart", root)
 
 
 # ---------------------------------------------------------------------------
@@ -1564,7 +1677,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if err:
             self._json(*err)
             return
-        changes, error = write_flags(self.root, patch)
+        changes, error = write_flags(self.root, patch, restart=True)
         if error:
             log.info("flags from %s: REJECTED", self._client_ip())
             self._json({"error": error}, 400)

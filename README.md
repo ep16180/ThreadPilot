@@ -58,7 +58,7 @@ you@anywhere ◀──reply───────┘  in-thread, from the daemon 
   `Agent/Waiting`, `Agent/Done`, `Agent/Error`) in its own mailbox, and every summary reply
   carries in-Gmail navigation buttons (`from:`-based searches + a prefilled "New task"
   compose link) that work in any mailbox. No external links, nothing installed.
-- **Reply commands** — `/status`, `/sessions`, `/open <n>`, `/tail [n]`, `/stop`, `/budget`, `/help`
+- **Reply commands** — `/status`, `/sessions`, `/open <n>`, `/tail [n]`, `/stop`, `/budget`, `/permission` (read-only), `/help`
   are answered locally by the daemon (no agent run, no quota).
 - **Resource budgets** — optional per-run cost, total-token, and tool-call caps
   (`max_cost_per_run`, `max_tokens_per_run`, `max_tool_calls_per_run`). Threads can
@@ -120,7 +120,7 @@ and guides Google OAuth and service setup. It preserves existing configuration f
 requires no extra TUI packages.
 
 New installations generate a 256-bit enrollment token and leave agent and terminal
-execution disabled until `sandbox_command` is configured. For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
+execution disabled until a permission profile is configured. For a noninteractive setup, set `ALLOWED_SENDERS` and optionally use `SKIP_BROWSER=1`,
 `SKIP_AUTH=1`, `SKIP_SERVICE=1`, and `NONINTERACTIVE=1`. Noninteractive mode never
 launches browser OAuth; provide `token.json` or set `SKIP_AUTH=1`. The agent CLI (Qwen
 Code or OpenCode) must already be installed and authenticated; the installer checks for
@@ -169,8 +169,8 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `from_address` | `null` | Optional explicit `From:` header. Leave `null` and Gmail uses the authenticated mailbox. |
 | `poll_seconds` | `10` | Poll interval. Even 5s is negligible against Gmail API quota (see below). |
 | `agent` | `"qwen"` | `"qwen"` \| `"opencode"` — which CLI backend runs the agent. See [Agent backends](#agent-backends). |
-| `agent_enabled` | `false` | Enables AI agent execution only with strong authentication and a configured `sandbox_command`. |
-| `terminal_enabled` | `false` | Enables terminal mode only with strong authentication and a configured `sandbox_command`. |
+| `agent_enabled` | `false` | Enables AI agent execution only with strong authentication and a valid permission profile. |
+| `terminal_enabled` | `false` | Enables terminal mode only with strong authentication and a valid permission profile. |
 | `agent_cwd` | `~/email-agent-workspace` | Working directory for agent runs. |
 | `permission_mode` | `bypass_permissions` | qwen permission mode for headless runs. See [Security](#security). |
 | `qwen_bin` | `qwen` | Path/name of the qwen binary (resolved via `PATH`). |
@@ -184,7 +184,13 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `opencode_args` | `[]` | Extra CLI args appended to every `opencode run` invocation. |
 | `opencode_timeout` | `null` | Seconds before a stuck opencode run is killed. Defaults to `qwen_timeout`. Note: the opencode *server-side* run can continue after the client is killed — only the CLI process is terminated. |
 | `opencode_auto_approve` | `false` | Deprecated for email runs; `--auto` is never passed because headless clients cannot answer permission prompts. |
-| `sandbox_command` | `[]` | Required command prefix for agent and terminal processes. Empty disables those execution paths until an approved isolation wrapper is configured. |
+| `sandbox_command` | `[]` | Advanced/custom isolation wrapper. Used by the `custom` permission profile; empty disables that profile until configured. |
+| `permission_level` | `"custom"` | Global default permission profile: `custom`, `user`, `admin`, `root`, `seatbelt`, or `vm`. Set only through the local CLI or admin panel. |
+| `agent_permission_level` | `null` | Optional global agent override; `null` inherits `permission_level`. |
+| `terminal_permission_level` | `null` | Optional global terminal override; `null` inherits `permission_level`. |
+| `seatbelt_profile` | `""` | Seatbelt profile path required by the `seatbelt` profile. |
+| `vm_command` | `[]` | Command prefix used to execute inside the configured VM/remote host. |
+| `thread_permission_approval` | `false` | Optional email YES/NO permission gate for each agent/terminal run. Email can approve execution but cannot change the level. |
 | `terminal_timeout` | `120` | Seconds a `/terminal`-mode command may run before the whole process group is killed. |
 | `max_cost_per_run` | `null` | Optional global hard cap on reported cost per agent run; `null` disables it. Thread `/budget` overrides cannot exceed this cap. |
 | `max_tokens_per_run` | `null` | Optional global hard cap on total input + output tokens per agent run; `null` disables it. |
@@ -223,8 +229,43 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `browser_max_screenshot_bytes` | `3145728` | Maximum PNG size per screenshot, from 1 KiB to 3 MiB, matching the inline-image validator. |
 
 Agent and terminal execution are disabled by default. To enable them, choose a secure
-`auth_mode` and set `sandbox_command` to an approved isolation wrapper. The daemon refuses
-to start agent or terminal execution with insecure settings.
+`auth_mode` and configure a valid permission profile. The default `custom` profile still
+requires `sandbox_command`; the daemon refuses insecure execution settings.
+
+### Execution permission profiles
+
+Permission levels are **global**, not per-thread. The local CLI and admin panel are the
+only interfaces that can change them. A global set clears channel overrides and applies
+to every existing session; channel-specific sets affect only that execution channel.
+The daemon is restarted when a running installation changes an execution policy, so
+persisted sessions inherit the new level without being rewritten. Already-running
+subprocesses are stopped with the daemon rather than being changed mid-flight.
+
+| Level | Behavior |
+|---|---|
+| `custom` | Uses the advanced `sandbox_command` wrapper. |
+| `user` | Runs as the daemon's current user, without a sandbox. |
+| `admin` | Runs as the verified macOS admin user, equivalent to an admin Terminal app session; it does not elevate to root. |
+| `root` | Runs through noninteractive `sudo -n`, providing full root access. Passwordless sudo or a cached sudo credential is required. |
+| `seatbelt` | Runs through `sandbox-exec -f <seatbelt_profile>`. The profile must exist and load successfully. Seatbelt does not provide network isolation by itself. |
+| `vm` | Prefixes commands with `vm_command`, allowing execution in a dedicated VM or remote host. |
+
+Examples:
+
+```sh
+threadpilot permission show
+threadpilot permission set seatbelt --profile /path/to/workspace.sb
+threadpilot permission set terminal root
+threadpilot permission set terminal admin
+threadpilot permission set agent vm --vm-command ssh my-vm
+threadpilot permission approval on
+```
+
+`threadpilot permission set <level>` sets both channels and clears overrides;
+`set agent <level>` and `set terminal <level>` set only that channel. The admin panel
+provides the same controls. `thread_permission_approval` defaults to `false`; when
+enabled, email replies can approve each run with YES/NO, but email can never select or
+change the permission level. The email `/permission` command is read-only.
 
 ### Generate a command token
 
@@ -354,6 +395,7 @@ URL-scheme change.
 | `/agents [n]` (alias `/agent`) | list available agents (switchable primary modes + subagents, current marked); `/agents now` reports the current active agent, `/agents n` switches this thread's agent, `/agents default` resets |
 | `/models [n]` (alias `/model`) | list all available models (current marked); `/models now` reports the current active model, `/models n` switches this thread's model, `/models default` resets |
 | `/terminal [enter\|exit\|status] [-nc]` | terminal mode: every message in this thread runs **directly as a shell command** (no AI in the loop); `-nc` = bare interception (only `/terminal` + `/stop` stay commands) |
+| `/permission` | show effective agent/terminal permission levels read-only; levels are changed only by the local CLI or admin panel |
 | `/help` | the command list |
 
 Commands are answered locally — no agent run, no quota. The daemon processes one message at
@@ -408,8 +450,11 @@ switchable primary modes (numbered — e.g. `build`, `plan`) with descriptions a
 selection, plus visible subagents (informational — subagents run inside an agent, not as a
 primary mode). `/models` (alias `/model`) lists every model from `opencode models` (numbered, current
 marked). Both listings resolve and mark the **current active** value: the thread override if
-set, otherwise opencode's default (`build` for agents; `opencode_model` from `config.json`,
-else `opencode`'s own configured default model, read from `opencode debug config`).
+set, otherwise opencode's default (`build` for agents; for models, the explicit
+`opencode_model` from `config.json`, else model **#1** from the `opencode models` listing).
+ThreadPilot passes that default explicitly to `opencode run`, so the displayed default and
+the actual run cannot diverge. If the listing is unavailable, OpenCode's configured default
+(read from `opencode debug config`) is used as a fallback.
 `/agents now` and `/models now` report just the current active agent/model and whether it is
 a thread override or the opencode default. `/agents <n>` and `/models <n>` switch **this
 Gmail thread** to the nth item of the list the user last saw (the same snapshot binding as
@@ -594,8 +639,11 @@ On Linux headless servers, user services survive logout if lingering is enabled:
 
 - The daemon shells out to your configured backend; **model and auth are whatever that CLI
   install is configured with**. For qwen: switch models via `/model` or set `model` in
-  `config.json`. For opencode: `/models` in the TUI or `opencode auth login`, plus the
-  optional `opencode_model` override in `config.json`.
+  `config.json`. For opencode: `/models` in the TUI or `opencode auth login`; without an
+  explicit `opencode_model` override, the daemon defaults to model #1 in its `/models` list.
+  Unsandboxed `user`, `admin`, and `root` profiles retain the real home directory so OpenCode
+  can load your providers and authentication config. Isolated profiles use the private
+  workspace home and may therefore expose only the backend's built-in models.
 - **AI quota**: only agent runs consume model requests — polling consumes *zero* AI quota.
   On free tiers this is the binding constraint (e.g. Gemini free tier has been measured at
   roughly ~20 requests/day for main Flash models and ~500/day for Flash-Lite-class models as
@@ -621,8 +669,10 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   untrusted data. Local/private targets require explicit opt-in and host allowlisting;
   use OS isolation as well when browsing untrusted applications.
 - **Terminal mode is a sandboxed shell.** `/terminal` requires strong authentication and
-  a configured `sandbox_command`. Subprocesses use a dedicated home directory and do not
-  inherit `SSH_AUTH_SOCK`. Only `/terminal exit` (or a deleted thread mapping) ends it.
+  a valid permission profile (`user`, `admin`, `root`, `seatbelt`, `vm`, or `custom`).
+  Isolated profiles use a dedicated home directory; unsandboxed profiles retain the real
+  home so command-line tools can load their normal configuration. Commands do not inherit
+  `SSH_AUTH_SOCK`. Only `/terminal exit` (or a deleted thread mapping) ends it.
   With `terminal_approval_mode: "strict"` every command instead waits for an email YES
   first (fail-closed on timeout). Terminal output capture is bounded in memory
   (head+tail, 64 KB kept); a command can still detach children with `setsid`, which
@@ -634,17 +684,19 @@ On Linux headless servers, user services survive logout if lingering is enabled:
   capability; in `strict` mode DKIM is also required. Credentials are removed before
   they reach the agent, terminal commands, or logs. Put a required token in the
   **subject** for HTML-only emails (which have no readable body).
-- **Write isolation is required.** Agent and terminal execution are disabled by default.
-  `auth_mode=off` permits only local read-only commands. Enabling either requires
-  `shared`, `thread`, or `strict` authentication and a nonempty `sandbox_command`.
-  OpenCode `--auto` is never used for email-driven runs. Options, in rough order of isolation:
+- **Explicit permission profiles are required.** Agent and terminal execution are disabled
+  by default. `auth_mode=off` permits only local read-only commands. Enabling either
+  requires `shared`, `thread`, or `strict` authentication and a valid permission profile.
+  `user`, `admin`, and `root` are deliberate unsandboxed opt-ins; the `custom`,
+  `seatbelt`, and `vm` profiles provide isolation. OpenCode `--auto` is never used for
+  email-driven runs. Options, in rough order of isolation:
 
   | Option | Isolation | Cost |
   |---|---|---|
   | `agent_approval_mode: "strict"` (qwen backend) | human-in-the-loop for gated tools | each gated tool call waits for an email YES/NO; blocked on timeout |
   | `terminal_approval_mode: "strict"` (any backend) | human-in-the-loop for shell commands | each terminal command waits for an email YES/NO; not executed on deny/timeout |
   | opencode `permissions` config | human-in-the-loop via opencode's own rules | headless runs can't answer prompts, so gated tools fail unless auto-approved |
-  | `sandbox_command` | required isolation wrapper | agent and terminal cannot start until configured |
+  | `permission_level` | selectable isolation/privilege profile | agent and terminal cannot start until a valid profile is configured |
   | `permission_mode: "accept_edits"` (qwen) | auto-approves file edits, still asks for shell/etc. | in `-p` mode nothing can answer prompts, so tool-using tasks will stall/fail |
   | Daemon on a dedicated machine / VM / remote host | full OS boundary | the agent runs *there*, not on your main machine; point `qwen_bin`/`opencode_bin`/`agent_cwd` at it |
   | Container (Docker) around the whole daemon+agent setup | filesystem/process boundary | most setup work; mount only the workspace you want the agent to see |
@@ -887,11 +939,12 @@ raw fence source, so non-HTML clients lose nothing but styling.
 ```
 ThreadPilot/
 ├── loop.py            # thin orchestrator (poll → dispatch → reply)
-├── threadpilot         # read-only CLI entry point
+├── threadpilot         # CLI entry point (status, controls, permissions)
 ├── tp                  # alias for threadpilot
 ├── threadpilot_cli.py  # CLI implementation
 ├── core/              # generic email machinery — no agent knowledge
 │   ├── config.py      #   config.json loading, runtime paths, constants
+│   ├── permissions.py #   global permission profile names and resolution
 │   ├── budgets.py     #   resource-limit validation, caps, usage accounting
 │   ├── auth.py        #   one-time OAuth bootstrap → token.json
 │   ├── gmail.py       #   Gmail API: labels, fetch, in-thread send (plain+HTML+CID images), marking
@@ -909,7 +962,7 @@ ThreadPilot/
 │   ├── md.py          #   Markdown → Gmail-safe HTML (+ email-html/email-image fences)
 │   ├── ui.py          #   Gmail-native UI: label board, in-Gmail navigation buttons
 │   ├── progress.py    #   batched progress digests during runs
-│   ├── commands.py    #   reply commands (/status /sessions /open /tail /stop /budget /help)
+│   ├── commands.py    #   reply commands (/status /sessions /open /tail /stop /budget /help /permission)
 │   ├── approval_gate.py  # PreToolUse hook: writes a request, waits for a decision
 │   └── approvals.py   #   bridges approval requests/decisions to the email thread
 ├── assets/            # project logo + logo exploration gallery

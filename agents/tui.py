@@ -463,6 +463,7 @@ def render_help(unknown=None):
         "/agents [n|now]   list agents / current; n switches this thread's agent (alias /agent)",
         "/models [n|now]   list models / current; n switches this thread's model (alias /model)",
         "/terminal [enter|exit|status]  run thread messages as shell commands (-nc: bare)",
+        "/permission       show global levels (read-only; CLI/panel only)",
         "/help             this help",
         "",
         "Chain: command lines first, your request below — e.g.",

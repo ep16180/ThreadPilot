@@ -4,17 +4,28 @@ Backend CLIs and terminal commands are spawned with start_new_session=True so
 each gets its own process group; kill_group() then takes down the shell/CLI
 AND everything it spawned (a plain proc.kill() would leave children running).
 """
+import contextvars
 import logging
 import os
 import selectors
+import shutil
 import signal
 import time
 from pathlib import Path
 
-from core.config import (AGENT_CWD, SANDBOX_COMMAND,
-                         validate_sandbox_command)
+from core import config as _config
+from core import permissions as _permissions
+from core.config import AGENT_CWD, SANDBOX_COMMAND
 
 log = logging.getLogger("email-agent")
+
+# Kept as module attributes for compatibility with existing tests and embedders.
+AGENT_PERMISSION_LEVEL = _config.AGENT_PERMISSION_LEVEL
+TERMINAL_PERMISSION_LEVEL = _config.TERMINAL_PERMISSION_LEVEL
+SEATBELT_PROFILE = _config.SEATBELT_PROFILE
+VM_COMMAND = _config.VM_COMMAND
+_EXECUTION_CHANNEL = contextvars.ContextVar("threadpilot_execution_channel",
+                                            default="agent")
 
 
 def sandbox_home(cwd=None):
@@ -29,25 +40,113 @@ def ensure_sandbox_home(cwd=None):
     return home
 
 
-def sandbox_wrap(args):
-    """Prefix an agent/terminal command with a validated isolation wrapper."""
-    error = validate_sandbox_command(SANDBOX_COMMAND)
+def _permission_level(channel):
+    if channel == "agent":
+        return AGENT_PERMISSION_LEVEL
+    if channel == "terminal":
+        return TERMINAL_PERMISSION_LEVEL
+    raise RuntimeError(f"unknown execution channel {channel!r}")
+
+
+def permission_error(channel="agent"):
+    """Return the effective profile's validation error, if any."""
+    return _config.validate_permission_profile(
+        _permission_level(channel), channel,
+        sandbox_command=SANDBOX_COMMAND,
+        seatbelt_profile=SEATBELT_PROFILE,
+        vm_command=VM_COMMAND)
+
+
+def permission_configured(channel="agent", sandbox_command=None):
+    """Check only whether the selected profile has its required settings.
+
+    Full executable/profile validation remains in ``sandbox_wrap`` and startup
+    security checks.  This lightweight gate preserves fail-closed dispatch
+    behavior without rejecting backend test doubles prematurely.
+    """
+    level = _permissions.normalize_level(_permission_level(channel))
+    if level == "custom":
+        command = SANDBOX_COMMAND if sandbox_command is None else sandbox_command
+        return bool(command)
+    if level == "seatbelt":
+        return bool(SEATBELT_PROFILE) and Path(SEATBELT_PROFILE).expanduser().is_file()
+    if level == "vm":
+        return bool(VM_COMMAND)
+    return True
+
+
+def _wrap_for_level(level, args):
+    args = [str(arg) for arg in args]
+    level = _permissions.normalize_level(level)
+    if level == "custom":
+        return [*SANDBOX_COMMAND, *args]
+    if level in ("user", "admin"):
+        # These are deliberate unsandboxed privilege levels.  Authentication
+        # and the optional approval gate remain independent of the wrapper.
+        return args
+    if level == "root":
+        sudo = shutil.which("sudo")
+        if not sudo:
+            raise RuntimeError("root permission requires sudo on PATH")
+        return [sudo, "-n", "--", *args]
+    if level == "seatbelt":
+        sandbox = shutil.which("sandbox-exec")
+        profile = Path(SEATBELT_PROFILE).expanduser()
+        if not sandbox or not profile.is_file():
+            raise RuntimeError("seatbelt permission requires sandbox-exec and a profile")
+        return [sandbox, "-f", str(profile), *args]
+    if level == "vm":
+        command = list(VM_COMMAND)
+        if not command:
+            raise RuntimeError("vm permission requires vm_command")
+        return [*command, *args]
+    raise RuntimeError(f"unknown permission level {level!r}")
+
+
+def sandbox_wrap(args, channel=None):
+    """Wrap a command using the effective global profile for its channel."""
+    channel = channel or _EXECUTION_CHANNEL.get()
+    error = permission_error(channel)
     if error:
         raise RuntimeError(error)
-    return [*SANDBOX_COMMAND, *[str(arg) for arg in args]]
+    return _wrap_for_level(_permission_level(channel), args)
+
+
+def terminal_wrap(args):
+    """Wrap a terminal command while preserving the legacy one-arg call shape."""
+    token = _EXECUTION_CHANNEL.set("terminal")
+    try:
+        return sandbox_wrap(args)
+    finally:
+        _EXECUTION_CHANNEL.reset(token)
 
 
 _ENV_ALLOWLIST = {
     "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
     "USER", "LOGNAME", "SHELL", "TERM", "HOSTNAME",
 }
+_UNSANDBOXED_HOME_LEVELS = frozenset({"user", "admin", "root"})
 
 
-def sandbox_env():
-    """Return a minimal subprocess environment with a private home directory."""
+def execution_home(channel=None, cwd=None):
+    """Return the home directory visible to an execution-profile command.
+
+    Isolated profiles use a private home inside the agent workspace.  The
+    deliberately unsandboxed profiles retain the caller's home so backend CLIs
+    can load their normal config, providers, and authentication files.
+    """
+    level = _permissions.normalize_level(
+        _permission_level(channel or _EXECUTION_CHANNEL.get()))
+    if level in _UNSANDBOXED_HOME_LEVELS and os.environ.get("HOME"):
+        return Path(os.environ["HOME"])
+    return ensure_sandbox_home(cwd)
+
+
+def sandbox_env(channel=None):
+    """Return a minimal subprocess environment for an execution profile."""
     env = {key: value for key, value in os.environ.items()
            if key in _ENV_ALLOWLIST}
-    env["HOME"] = str(ensure_sandbox_home())
+    env["HOME"] = str(execution_home(channel))
     return env
 
 

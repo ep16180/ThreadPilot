@@ -56,7 +56,7 @@ from email import message_from_bytes
 from email.utils import parseaddr
 
 from agents import browser as browser_mod
-from agents import commands, md, progress, terminal, tui, ui
+from agents import commands, md, procutil, progress, terminal, tui, ui
 from agents.approvals import ApprovalsManager
 from core import (budgets, command_auth, gmail, parse, pending, runstate,
                   sanitize, sessions, version)
@@ -74,7 +74,8 @@ from core.config import (ALLOWED_SENDERS, AGENT_APPROVAL_MODE, AGENT_CWD,
                          PROGRESS_BATCH_EVENTS, PROGRESS_FLUSH_SECONDS,
                          SANDBOX_COMMAND, SIGNATURE_SUFFIX, STATUS_LABELS,
                          TERMINAL_APPROVAL_MODE,
-                         TERMINAL_APPROVAL_TIMEOUT, TERMINAL_ENABLED)
+                         TERMINAL_APPROVAL_TIMEOUT, TERMINAL_ENABLED, THREAD_PERMISSION_APPROVAL,
+                          AGENT_PERMISSION_LEVEL, TERMINAL_PERMISSION_LEVEL)
 from core.fsutil import ensure_private_dir, write_private
 from pathlib import Path
 
@@ -411,12 +412,10 @@ def _wait_terminal_decision(approvals_dir, rid, timeout):
     return "timeout"
 
 
-def _request_terminal_approval(svc, labels, sender_addr, subject, thread_id,
-                               msg_id, msg_id_header, references, body,
-                               timeout):
-    """Email a YES/NO approval request for a terminal command and wait for the
-    decision. The ApprovalsManager thread mails the request and collects the
-    reply; returns 'allow', 'deny', or 'timeout' (fail-closed)."""
+def _request_execution_approval(svc, labels, sender_addr, subject, thread_id,
+                                msg_id, msg_id_header, references, timeout,
+                                tool_name, title, tool_input):
+    """Email one YES/NO execution request and wait for a fail-closed decision."""
     manager = ApprovalsManager(svc, labels, sender_addr, subject, thread_id,
                                msg_id_header, references, APPROVALS_DIR, timeout,
                                msg_id=msg_id, poll_interval=0.5)
@@ -436,16 +435,24 @@ def _request_terminal_approval(svc, labels, sender_addr, subject, thread_id,
     try:
         # atomic write: the manager must never read a partial JSON file
         write_private(request_path, json.dumps({
-            "request_id": rid, "session_id": "", "tool_name": "terminal",
-            "tool_input": {"command": body},
-            "title": "The terminal command wants to run:",
+            "request_id": rid, "session_id": "", "tool_name": tool_name,
+            "tool_input": tool_input, "title": title,
             "created_at": datetime.now(timezone.utc).isoformat()}))
-        log.info("terminal approval requested (%s): %s", rid,
-                 " ".join(body.split())[:200])
+        log.info("%s approval requested (%s)", tool_name, rid)
         return _wait_terminal_decision(APPROVALS_DIR, rid, timeout)
     finally:
         manager.stop()
         manager.cleanup()
+
+
+def _request_terminal_approval(svc, labels, sender_addr, subject, thread_id,
+                               msg_id, msg_id_header, references, body,
+                               timeout, title=None):
+    """Email a YES/NO approval request for a terminal command."""
+    return _request_execution_approval(
+        svc, labels, sender_addr, subject, thread_id, msg_id, msg_id_header,
+        references, timeout, "terminal", title or "The terminal command wants to run:",
+        {"command": body})
 
 
 def _run_terminal(svc, labels, msg_id, sender_addr, subject, thread_id,
@@ -474,10 +481,15 @@ def _run_terminal(svc, labels, msg_id, sender_addr, subject, thread_id,
                             STATUS_LABELS["waiting"]])
     # terminal_approval_mode=strict: every command needs an email YES first.
     # Fail-closed: deny or timeout means the command is NOT executed.
-    if TERMINAL_APPROVAL_MODE in ("confirm", "strict"):
+    if TERMINAL_APPROVAL_MODE in ("confirm", "strict") or THREAD_PERMISSION_APPROVAL:
+        approval_title = None
+        if THREAD_PERMISSION_APPROVAL:
+            approval_title = (
+                f"Run terminal command with {TERMINAL_PERMISSION_LEVEL} permission:")
         decision = _request_terminal_approval(
             svc, labels, sender_addr, subject, thread_id, msg_id,
-            msg_id_header, references, body, TERMINAL_APPROVAL_TIMEOUT)
+            msg_id_header, references, body, TERMINAL_APPROVAL_TIMEOUT,
+            title=approval_title)
         if decision != "allow":
             status = "timeout" if decision == "timeout" else "error"
             runstate.finish(thread_id, status)
@@ -674,7 +686,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
 
     def _sandbox_notice():
         plain, html_body = tui.render_plain_notice(
-            "agent/terminal execution requires a configured sandbox_command; "
+            "agent/terminal execution requires a valid permission profile; "
             "nothing was executed")
         _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
                        msg_id_header, references, plain, html_body, pending_store)
@@ -711,7 +723,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                 required_scope = "browse"
             elif cmd == "terminal":
                 required_scope = "terminal"
-            elif cmd in ("status", "sessions", "open", "tail", "help"):
+            elif cmd in ("status", "sessions", "open", "tail", "help", "permission"):
                 required_scope = "local"
             elif info.get("terminal") and cmd in ("stop", "new"):
                 required_scope = "terminal"
@@ -762,7 +774,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                            msg_id_header, references, plain, html_body,
                            pending_store)
             return
-        if not SANDBOX_COMMAND:
+        if not procutil.permission_configured("terminal", SANDBOX_COMMAND):
             return _sandbox_notice()
         # terminal mode: the body is a shell command, not an agent prompt
         _run_terminal(svc, labels, msg_id, sender_addr, subject, thread_id,
@@ -784,7 +796,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                        pending_store)
         return
 
-    if not SANDBOX_COMMAND:
+    if not procutil.permission_configured("agent", SANDBOX_COMMAND):
         return _sandbox_notice()
 
     if thread_id not in thread_sessions:
@@ -823,6 +835,34 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
     ui.apply_status(svc, labels, msg_id, "active",
                     remove=[STATUS_LABELS["done"], STATUS_LABELS["error"],
                             STATUS_LABELS["waiting"]])
+
+    # Optional per-thread permission approval.  It is off by default; when
+    # enabled it authorizes execution at the global level but never lets the
+    # email client choose or change that level.
+    if THREAD_PERMISSION_APPROVAL:
+        decision = _request_execution_approval(
+            svc, labels, sender_addr, subject, thread_id, msg_id,
+            msg_id_header, references, APPROVAL_TIMEOUT, "agent",
+            f"Run agent with {AGENT_PERMISSION_LEVEL} permission:",
+            {"request": prompt})
+        if decision != "allow":
+            status = "timeout" if decision == "timeout" else "error"
+            runstate.finish(thread_id, status)
+            sessions.set_status(thread_sessions, thread_id, status)
+            ui.apply_status(svc, labels, msg_id, ui.end_status(status),
+                            remove=[STATUS_LABELS["active"],
+                                    STATUS_LABELS["waiting"]])
+            reason = (f"no approval response within {APPROVAL_TIMEOUT}s"
+                      if decision == "timeout" else "approval denied")
+            for path in att_paths:
+                path.unlink(missing_ok=True)
+            plain, html_body = tui.render_plain_notice(
+                f"agent run NOT executed: {reason}. Nothing was sent to the agent. "
+                f"Permission level: {AGENT_PERMISSION_LEVEL}.")
+            _deliver_reply(svc, labels, msg_id, sender_addr, subject, thread_id,
+                           msg_id_header, references, plain, html_body,
+                           pending_store)
+            return
 
     reporter = None
     if PROGRESS_UPDATES in ("tools", "all"):

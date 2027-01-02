@@ -159,11 +159,23 @@ def list_models():
 
 
 def resolve_default_model():
-    """The model a run with no per-thread override will actually use:
-    config.json opencode_model first, else opencode's own config default."""
+    """Return the model used when a thread has no model override.
+
+    An explicit ``opencode_model`` always wins.  Otherwise ThreadPilot uses the
+    first model from ``opencode models`` (the same ordering as ``/models`` #1),
+    and passes it explicitly to ``opencode run``.  This avoids silently using a
+    different OpenCode default when the model listing is reordered.  If the
+    listing is unavailable, retain OpenCode's configured default as a fallback.
+    """
     configured = CFG.get("opencode_model")
     if configured:
         return str(configured)
+    try:
+        models = list_models()
+    except Exception:
+        models = []
+    if models:
+        return models[0]
     return opencode_config_model()
 
 
@@ -223,7 +235,7 @@ def build_args(session_id, attachments=(), title=None, agent=None, model=None):
         raise ValueError(f"invalid session id: {session_id!r}")
     if agent and str(agent).startswith("-"):
         raise ValueError(f"invalid agent override: {agent!r}")
-    effective_model = model or CFG.get("opencode_model")
+    effective_model = model or resolve_default_model()
     if effective_model and str(effective_model).startswith("-"):
         raise ValueError(f"invalid model override: {effective_model!r}")
     base = [OPENCODE_BIN, "run", "--format", "json",

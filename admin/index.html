@@ -70,13 +70,13 @@
   .card h3 { margin: 0 0 14px; font-size: 17px; font-weight: 600; letter-spacing: -0.017em; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; }
   .row label { color: var(--graphite); font-size: 14px; }
-  select, input[type="number"] {
+  select, input[type="number"], input[type="text"] {
     background: var(--surface); color: var(--ink);
     border: 1px solid var(--outline); border-radius: 9999px;
     padding: 7px 14px; font: 14px/1.4 var(--font);
     transition: border-color .25s var(--ease), box-shadow .25s var(--ease);
   }
-  select:focus, input[type="number"]:focus {
+  select:focus, input[type="number"]:focus, input[type="text"]:focus {
     outline: none; border-color: var(--primary);
     box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.25);
   }
@@ -191,13 +191,25 @@
 </header>
 
 <main>
-  <h2>Control flags <span class="muted">(changes apply after the daemon restarts)</span></h2>
+  <h2>Control flags <span class="muted">(permission changes restart a running daemon automatically)</span></h2>
   <div class="cards">
     <div class="card">
       <h3>Agent</h3>
       <div class="row">
         <label>Enabled <span class="muted">(kill switch)</span></label>
         <span class="switch"><input type="checkbox" id="agent_enabled"><span class="slider"></span></span>
+      </div>
+      <div class="row">
+        <label>Permission level</label>
+        <select id="agent_permission_level">
+          <option value="">inherit global</option>
+          <option value="custom">custom sandbox</option>
+          <option value="user">user</option>
+          <option value="admin">admin</option>
+          <option value="root">root</option>
+          <option value="seatbelt">Seatbelt</option>
+          <option value="vm">VM</option>
+        </select>
       </div>
       <div class="row">
         <label>Email images <span class="muted">(CID attachments)</span></label>
@@ -220,6 +232,18 @@
       <div class="row">
         <label>Enabled <span class="muted">(kill switch)</span></label>
         <span class="switch"><input type="checkbox" id="terminal_enabled"><span class="slider"></span></span>
+      </div>
+      <div class="row">
+        <label>Permission level</label>
+        <select id="terminal_permission_level">
+          <option value="">inherit global</option>
+          <option value="custom">custom sandbox</option>
+          <option value="user">user</option>
+          <option value="admin">admin (Terminal app)</option>
+          <option value="root">root</option>
+          <option value="seatbelt">Seatbelt</option>
+          <option value="vm">VM</option>
+        </select>
       </div>
       <div class="row">
         <label>Approval mode <span class="muted">(per command)</span></label>
@@ -247,6 +271,31 @@
       </div>
       <div class="row">
         <label>Allowed senders</label><span id="senders" class="mono muted">…</span>
+      </div>
+      <div class="row">
+        <label>Global permission level</label>
+        <select id="permission_level">
+          <option value="custom">custom sandbox</option>
+          <option value="user">user</option>
+          <option value="admin">admin</option>
+          <option value="root">root</option>
+          <option value="seatbelt">Seatbelt</option>
+          <option value="vm">VM</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Ask per thread <span class="muted">(optional; default off)</span></label>
+        <span class="switch"><input type="checkbox" id="thread_permission_approval"><span class="slider"></span></span>
+      </div>
+      <div class="row">
+        <label>Seatbelt profile</label>
+        <input type="text" id="seatbelt_profile" placeholder="/path/to/profile.sb"
+               style="width:230px; max-width:100%;">
+      </div>
+      <div class="row">
+        <label>VM command <span class="muted">(JSON array)</span></label>
+        <input type="text" id="vm_command" placeholder='["ssh","my-vm"]'
+               style="width:230px; max-width:100%;">
       </div>
       <div class="row">
         <label>Agent cwd</label><span id="agent_cwd" class="mono muted">…</span>
@@ -417,7 +466,7 @@ async function postFlags(patch) {
       body: JSON.stringify(patch),
     });
     const changed = Object.keys(out.changes).map((k) => `${k}=${JSON.stringify(out.changes[k])}`).join(", ");
-    toast("Saved: " + changed + " — applies after the daemon restarts");
+    toast("Saved: " + changed + " — running daemon restarted for policy changes");
     renderConfig(out.config);
   } catch (e) {
     toast("Not saved: " + e.message, true);
@@ -465,6 +514,12 @@ function renderConfig(cfg) {
   $("#agent_enabled").checked = !!cfg.agent_enabled;
   $("#email_images").checked = cfg.email_images !== false;
   $("#terminal_enabled").checked = !!cfg.terminal_enabled;
+  $("#permission_level").value = cfg.permission_level || "custom";
+  $("#agent_permission_level").value = cfg.agent_permission_level || "";
+  $("#terminal_permission_level").value = cfg.terminal_permission_level || "";
+  $("#thread_permission_approval").checked = !!cfg.thread_permission_approval;
+  $("#seatbelt_profile").value = cfg.seatbelt_profile || "";
+  $("#vm_command").value = JSON.stringify(cfg.vm_command || []);
   $("#agent_approval_mode").value = cfg.agent_approval_mode;
   $("#terminal_approval_mode").value = cfg.terminal_approval_mode;
   $("#terminal_approval_timeout").value = cfg.terminal_approval_timeout;
@@ -665,6 +720,21 @@ $("#auto").addEventListener("change", (ev) => {
 $("#agent_enabled").addEventListener("change", (e) => postFlags({agent_enabled: e.target.checked}));
 $("#email_images").addEventListener("change", (e) => postFlags({email_images: e.target.checked}));
 $("#terminal_enabled").addEventListener("change", (e) => postFlags({terminal_enabled: e.target.checked}));
+$("#permission_level").addEventListener("change", (e) => postFlags({permission_level: e.target.value}));
+$("#agent_permission_level").addEventListener("change", (e) => postFlags({agent_permission_level: e.target.value || null}));
+$("#terminal_permission_level").addEventListener("change", (e) => postFlags({terminal_permission_level: e.target.value || null}));
+$("#thread_permission_approval").addEventListener("change", (e) => postFlags({thread_permission_approval: e.target.checked}));
+$("#seatbelt_profile").addEventListener("change", (e) => postFlags({seatbelt_profile: e.target.value}));
+$("#vm_command").addEventListener("change", (e) => {
+  try {
+    const value = JSON.parse(e.target.value);
+    if (!Array.isArray(value)) throw new Error("expected a JSON array");
+    postFlags({vm_command: value});
+  } catch (err) {
+    toast("VM command must be a JSON array of strings", true);
+    refreshAll();
+  }
+});
 $("#agent_approval_mode").addEventListener("change", (e) => postFlags({agent_approval_mode: e.target.value}));
 $("#terminal_approval_mode").addEventListener("change", (e) => postFlags({terminal_approval_mode: e.target.value}));
 for (const id of ["terminal_approval_timeout", "poll_seconds"]) {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Command-line interface for ThreadPilot.
 
-The CLI exposes status, health, and process controls. It never prints
-configuration values, credentials, tokens, or log contents.
+The CLI exposes status, health, process controls, and global permission
+controls. It never prints configuration values, credentials, tokens, or logs.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from admin import panel
+from core import permissions as permission_mod
 from core.fsutil import touch_private
 
 PRIVATE_FILES = (
@@ -253,9 +254,15 @@ def status_report(root: Path) -> dict:
     backend = config.get("agent")
     if backend not in {"qwen", "opencode"}:
         backend = "unknown"
+    try:
+        permission = _permission_report(root)
+    except ValueError:
+        permission = {"global": "invalid", "agent": "invalid", "terminal": "invalid",
+                      "thread_permission_approval": False}
     return {
         "version": _version(root),
         "backend": backend,
+        "permission": permission,
         "config_error": bool(config.get("_parse_error")),
         "daemon": panel.daemon_status(root),
         "panel": panel_status(root),
@@ -452,6 +459,76 @@ def _port(value: str) -> int:
     return port
 
 
+def _permission_report(root: Path) -> dict:
+    config = panel.read_config_file(root)
+    if config.get("_parse_error"):
+        raise ValueError("config.json is not valid JSON")
+    return {
+        "global": permission_mod.normalize_level(
+            config.get("permission_level") or "custom"),
+        "agent": permission_mod.effective_level(config, "agent"),
+        "terminal": permission_mod.effective_level(config, "terminal"),
+        "thread_permission_approval": str(
+            config.get("thread_permission_approval", False)).lower() == "true",
+    }
+
+
+def _validate_permission_selection(config, patch, scope, level):
+    """Validate a proposed profile before committing it to config.json."""
+    from core import config as core_config
+    channel = "terminal" if scope == "terminal" else "agent"
+    error = core_config.validate_permission_profile(
+        level, channel,
+        sandbox_command=patch.get("sandbox_command",
+                                  config.get("sandbox_command", [])),
+        seatbelt_profile=patch.get("seatbelt_profile",
+                                   config.get("seatbelt_profile", "")),
+        vm_command=patch.get("vm_command", config.get("vm_command", [])))
+    if error:
+        raise ValueError(error)
+
+
+def _set_permission(root: Path, scope: str, level: str, profile=None,
+                    vm_command=None) -> dict:
+    if scope not in ("both", "agent", "terminal"):
+        raise ValueError("permission target must be both, agent, or terminal")
+    level = permission_mod.normalize_level(level)
+    config = panel.read_config_file(root)
+    if config.get("_parse_error"):
+        raise ValueError("config.json is not valid JSON")
+    patch = {}
+    if scope == "both":
+        patch["permission_level"] = level
+        # A global set is retroactive across every session and channel.
+        patch["agent_permission_level"] = None
+        patch["terminal_permission_level"] = None
+    else:
+        patch[f"{scope}_permission_level"] = level
+    if level == "seatbelt":
+        if profile is not None:
+            patch["seatbelt_profile"] = profile
+        elif not config.get("seatbelt_profile"):
+            raise ValueError("seatbelt requires --profile or a configured seatbelt_profile")
+    if level == "vm":
+        if vm_command is not None:
+            patch["vm_command"] = vm_command
+        elif not config.get("vm_command"):
+            raise ValueError("vm requires --vm-command or a configured vm_command")
+    _validate_permission_selection(config, patch, scope, level)
+    _, error = panel.write_flags(root, patch, restart=True)
+    if error:
+        raise ValueError(error)
+    return _permission_report(root)
+
+
+def _print_permission(report: dict, style: Style) -> None:
+    print(f"{style.paint('global', 'info')}: {report['global']}")
+    print(f"{style.paint('agent', 'info')}: {report['agent']}")
+    print(f"{style.paint('terminal', 'info')}: {report['terminal']}")
+    approval = "enabled" if report["thread_permission_approval"] else "disabled"
+    print(f"{style.paint('thread approval', 'info')}: {approval}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).name,
@@ -507,6 +584,27 @@ def build_parser() -> argparse.ArgumentParser:
         daemon_command.add_argument("--dry-run", action="store_true")
         daemon_parsers[action] = daemon_command
 
+    permission_parser = commands.add_parser(
+        "permission", help="show or set global execution permission levels",
+    )
+    permission_commands = permission_parser.add_subparsers(
+        dest="permission_command", required=True)
+    permission_commands.add_parser("show", help="show effective permission levels")
+    permission_set = permission_commands.add_parser(
+        "set", help="set both, agent, or terminal permission level",
+    )
+    permission_set.add_argument(
+        "target", help="level (both channels), or agent/terminal/both followed by level")
+    permission_set.add_argument("level", nargs="?", help="permission level")
+    permission_set.add_argument("--profile", help="Seatbelt profile path")
+    permission_set.add_argument(
+        "--vm-command", nargs=argparse.REMAINDER,
+        help="VM wrapper prefix, for example: ssh my-vm")
+    permission_approval = permission_commands.add_parser(
+        "approval", help="enable or disable optional per-thread permission approval",
+    )
+    permission_approval.add_argument("value", choices=("on", "off"))
+
     help_parser = commands.add_parser(
         "help", help="show general or command-specific help",
     )
@@ -527,6 +625,12 @@ def build_parser() -> argparse.ArgumentParser:
     }
     for action, command_parser in daemon_parsers.items():
         help_targets[f"daemon {action}"] = command_parser
+    help_targets.update({
+        "permission": permission_parser,
+        "permission show": permission_commands.choices["show"],
+        "permission set": permission_set,
+        "permission approval": permission_approval,
+    })
     parser.help_targets = help_targets
     return parser
 
@@ -544,6 +648,32 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: unknown help topic: {path}", file=sys.stderr)
                 return 2
             target.print_help()
+            return 0
+        if args.command == "permission":
+            if args.permission_command == "show":
+                report = _permission_report(root)
+            elif args.permission_command == "set":
+                if args.level is None:
+                    scope, level = "both", args.target
+                else:
+                    scope, level = args.target.lower(), args.level
+                report = _set_permission(
+                    root, scope, level, profile=args.profile,
+                    vm_command=args.vm_command)
+            elif args.permission_command == "approval":
+                _, error = panel.write_flags(
+                    root, {"thread_permission_approval": args.value == "on"},
+                    restart=True)
+                if error:
+                    raise ValueError(error)
+                report = _permission_report(root)
+            else:
+                return 2
+            if args.json:
+                print(json.dumps({"ok": True, "permission": report},
+                                 sort_keys=True, default=str))
+            else:
+                _print_permission(report, style)
             return 0
         if args.command == "status":
             report = status_report(root)

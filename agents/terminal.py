@@ -50,7 +50,7 @@ def terminal_env(cwd=None):
         if extra not in parts:
             parts.append(extra)
     env["PATH"] = os.pathsep.join(parts)
-    env["HOME"] = str(procutil.sandbox_home(cwd))
+    env["HOME"] = str(procutil.execution_home("terminal", cwd))
     return env
 
 
@@ -69,7 +69,7 @@ def run_command(command, cwd=None, timeout=None, stop_event=None):
     workdir = str(cwd or AGENT_CWD)
     procutil.ensure_sandbox_home(workdir)
     proc = subprocess.Popen(
-        procutil.sandbox_wrap([SHELL_BIN, "-c", str(command)]),
+        procutil.terminal_wrap([SHELL_BIN, "-c", str(command)]),
         cwd=workdir, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         start_new_session=True, env=terminal_env(workdir))

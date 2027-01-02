@@ -1,6 +1,7 @@
 """Reply commands: /status /sessions /open <n> /tail [n] /stop /budget
 /opencode /resume <n|id> /delete <n|id> /agents [n|now] /models [n|now] /terminal
 /new /help (/agent and /model are aliases of /agents and /models).
+/permission is read-only; levels are managed by the local CLI/admin panel.
 
 Commands are answered locally by the daemon — no agent run, no quota. They
 are handled by the main poll loop, so while a run is executing a command
@@ -17,6 +18,7 @@ import uuid
 
 from agents import terminal, tui, ui
 from core import authorizations, budgets, gmail, runstate, sessions
+from core import config as core_config
 from core.config import TERMINAL_ENABLED
 
 log = logging.getLogger("email-agent")
@@ -103,6 +105,20 @@ def _stop(ctx, args):
 
 def _help(ctx, args):
     return tui.render_help()
+
+
+def _permission(ctx, args):
+    """Read-only email view; permission levels are local CLI/panel settings."""
+    if args:
+        return tui.render_plain_notice(
+            "permission levels cannot be changed from email. Use the threadpilot "
+            "CLI or the admin panel.")
+    return tui.render_plain_notice(
+        f"agent permission level: {core_config.AGENT_PERMISSION_LEVEL}\n"
+        f"terminal permission level: {core_config.TERMINAL_PERMISSION_LEVEL}\n"
+        "Change levels with 'threadpilot permission' or the admin panel. "
+        "Per-thread approval is "
+        f"{'enabled' if core_config.THREAD_PERMISSION_APPROVAL else 'disabled'}.")
 
 
 LIST_LIMIT = 200       # aligned window: everything /opencode can show, /resume accepts
@@ -701,7 +717,8 @@ _COMMANDS = {"status": _status, "sessions": _sessions, "open": _open,
              "opencode": _opencode, "oc": _opencode,
              "resume": _resume, "delete": _delete, "new": _new,
              "agents": _agents, "agent": _agents,
-             "models": _models, "model": _models, "terminal": _terminal}
+             "models": _models, "model": _models, "terminal": _terminal,
+             "permission": _permission}
 
 
 def respond(cmd, args, ctx):

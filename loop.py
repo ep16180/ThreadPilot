@@ -174,7 +174,8 @@ def main():
                     "email-driven runs; --auto is never passed")
     agent_gated = config.AGENT_APPROVAL_MODE in ("confirm", "strict")
     terminal_gated = config.TERMINAL_APPROVAL_MODE in ("confirm", "strict")
-    if agent_gated or terminal_gated:
+    permission_gated = config.THREAD_PERMISSION_APPROVAL
+    if agent_gated or terminal_gated or permission_gated:
         # stale gate files from a crash must never be re-emailed or answered:
         # clean whenever EITHER approval mode is active, on any backend
         cleanup_stale_approvals()
@@ -196,6 +197,8 @@ def main():
         log.info("terminal_approval_mode=%s: every terminal command needs an email "
                  "YES (reply window %ss, fail-closed on timeout)",
                  config.TERMINAL_APPROVAL_MODE, config.TERMINAL_APPROVAL_TIMEOUT)
+    if permission_gated:
+        log.info("per-thread permission approval enabled; email cannot change levels")
     if not config.AGENT_ENABLED:
         log.warning("agent_enabled=false: normal messages will not run the agent")
     if not config.TERMINAL_ENABLED:

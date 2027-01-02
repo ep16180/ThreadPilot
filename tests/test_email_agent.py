@@ -2728,8 +2728,8 @@ sys.exit(2)
             check("opencode_config_model reads config default",
                   opencode.opencode_config_model() == "basalt/qwen4",
                   str(opencode.opencode_config_model()))
-            check("resolve_default_model uses opencode config",
-                  opencode.resolve_default_model() == "basalt/qwen4",
+            check("resolve_default_model uses first listed model",
+                  opencode.resolve_default_model() == "vendor/model-a",
                   str(opencode.resolve_default_model()))
             opencode.CFG["opencode_model"] = "override/model"
             check("resolve_default_model prefers config.json opencode_model",
@@ -2757,9 +2757,16 @@ sys.exit(2)
     check("build_args passes --agent + --model",
           a_over[a_over.index("--agent") + 1] == "plan"
           and a_over[a_over.index("--model") + 1] == "vendor/model-a", str(a_over))
-    a_plain = opencode.build_args("ses_x")
+    orig_default_resolver = opencode.resolve_default_model
+    opencode.resolve_default_model = lambda: "vendor/model-a"
+    try:
+        a_plain = opencode.build_args("ses_x")
+    finally:
+        opencode.resolve_default_model = orig_default_resolver
     check("build_args no override: no --agent",
           "--agent" not in a_plain, str(a_plain))
+    check("build_args no override: uses first listed model",
+          a_plain[a_plain.index("--model") + 1] == "vendor/model-a", str(a_plain))
 
 # qwen backend accepts agent/model keywords for interface parity (ignored)
 orig_runq = qwen.run_qwen

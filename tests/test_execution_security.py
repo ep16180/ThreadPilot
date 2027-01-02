@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents import opencode, procutil
+from agents import opencode, procutil, terminal as terminal_mod
 from core import command_auth, config
 
 
@@ -21,14 +21,23 @@ class ExecutionSecurityTests(unittest.TestCase):
             for name in (
                 "AUTH_MODE", "AGENT", "AGENT_ENABLED", "TERMINAL_ENABLED",
                 "AGENT_APPROVAL_MODE", "OPENCODE_AUTO_APPROVE",
-                "SANDBOX_COMMAND", "CFG", "AUTO_UPDATE", "UPDATE_COMMIT",
+                "SANDBOX_COMMAND", "AGENT_PERMISSION_LEVEL",
+                "TERMINAL_PERMISSION_LEVEL", "CFG", "AUTO_UPDATE", "UPDATE_COMMIT",
             )
         }
         self._proc_attrs = {
-            name: getattr(procutil, name) for name in ("AGENT_CWD", "SANDBOX_COMMAND")
+            name: getattr(procutil, name) for name in (
+                "AGENT_CWD", "SANDBOX_COMMAND", "AGENT_PERMISSION_LEVEL",
+                "TERMINAL_PERMISSION_LEVEL", "SEATBELT_PROFILE", "VM_COMMAND")
         }
         self._which = mock.patch("core.config.shutil.which", return_value="/usr/bin/docker")
         self._which.start()
+        config.AGENT_PERMISSION_LEVEL = "custom"
+        config.TERMINAL_PERMISSION_LEVEL = "custom"
+        procutil.AGENT_PERMISSION_LEVEL = "custom"
+        procutil.TERMINAL_PERMISSION_LEVEL = "custom"
+        procutil.SEATBELT_PROFILE = ""
+        procutil.VM_COMMAND = ()
 
     def tearDown(self):
         self._which.stop()
@@ -200,6 +209,19 @@ class ExecutionSecurityTests(unittest.TestCase):
             self.assertTrue(home.is_dir())
             self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
             self.assertIn("PATH", env)
+
+    def test_unsandboxed_profiles_retain_real_home(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(
+                os.environ, {"HOME": "/private/home"}, clear=False):
+            procutil.AGENT_CWD = td
+            for level in ("user", "admin", "root"):
+                with self.subTest(level=level):
+                    procutil.AGENT_PERMISSION_LEVEL = level
+                    procutil.TERMINAL_PERMISSION_LEVEL = level
+                    self.assertEqual(procutil.sandbox_env("agent")["HOME"],
+                                     "/private/home")
+                    self.assertEqual(terminal_mod.terminal_env(td)["HOME"],
+                                     "/private/home")
 
 
 if __name__ == "__main__":
