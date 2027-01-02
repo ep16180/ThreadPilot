@@ -29,6 +29,30 @@ _MAX_TITLE_CHARS = 200
 _MAX_PAGE_DIMENSION = 16384
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
 _ARTIFACT_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(?:png|txt)$")
+_NAT64_NETWORKS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
+def _is_disallowed_ip(address):
+    """Return True for non-global, multicast, reserved, NAT64, or embedded private IPs."""
+    if (not address.is_global or address.is_multicast or address.is_reserved
+            or address.is_link_local or address.is_loopback
+            or address.is_unspecified or address.is_private):
+        return True
+    if address.version == 6:
+        if any(address in net for net in _NAT64_NETWORKS):
+            return True
+        if address.ipv4_mapped is not None and _is_disallowed_ip(address.ipv4_mapped):
+            return True
+        if address.sixtofour is not None and _is_disallowed_ip(address.sixtofour):
+            return True
+        if address.teredo is not None:
+            server, client = address.teredo
+            if _is_disallowed_ip(server) or _is_disallowed_ip(client):
+                return True
+    return False
 
 
 class BrowserError(Exception):
@@ -74,7 +98,8 @@ class URLValidator:
         self.allow_local = bool(allow_local)
         self.allowed_hosts = {_normalize_host(h) for h in (allowed_hosts or ())}
 
-    def validate(self, raw_url, navigation_origin=None, websocket=False):
+    def validate(self, raw_url, navigation_origin=None, websocket=False,
+                 subresource_origin=None):
         if not isinstance(raw_url, str) or not raw_url or len(raw_url) > _MAX_URL_CHARS:
             raise BrowserError("invalid URL")
         if (not raw_url.isascii() or "\\" in raw_url
@@ -110,9 +135,13 @@ class URLValidator:
         if not addresses:
             raise BrowserError("hostname could not be resolved")
         local_host = host in _LOCAL_HOSTNAMES or host in self.allowed_hosts
-        if any(not address.is_global for address in addresses):
+        if any(_is_disallowed_ip(address) for address in addresses):
             if not self.allow_local or not local_host:
                 raise BrowserError("private or local network addresses are not allowed")
+            if subresource_origin is not None and host not in self.allowed_hosts:
+                nav_host = subresource_origin[1]
+                if nav_host not in _LOCAL_HOSTNAMES and nav_host not in self.allowed_hosts:
+                    raise BrowserError("public pages cannot access local network addresses")
         if navigation_origin is not None and origin != navigation_origin \
                 and host not in self.allowed_hosts:
             raise BrowserError("navigation to a different origin is not allowed")
@@ -268,7 +297,8 @@ def capture(url, artifact_dir, workspace_root, allow_local=False,
             def route_handler(route):
                 try:
                     request = route.request
-                    validator.validate(request.url)
+                    validator.validate(request.url,
+                                       subresource_origin=initial["origin"])
                     if request.is_navigation_request():
                         validator.validate(request.url,
                                            navigation_origin=initial["origin"])
@@ -333,14 +363,20 @@ def capture(url, artifact_dir, workspace_root, allow_local=False,
                 pass
 
     try:
-        size = screenshot.stat().st_size
-        if size <= 0 or size > max_bytes:
-            raise BrowserError("screenshot exceeds the configured size limit")
-        with screenshot.open("rb") as handle:
-            header = handle.read(16)
-        if sanitize.magic_image_mime(header) != "image/png":
-            raise BrowserError("browser did not produce a valid PNG screenshot")
-        os.chmod(screenshot, 0o600)
+        if screenshot.is_symlink():
+            raise BrowserError("unsafe screenshot path")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(screenshot), flags)
+        try:
+            st = os.fstat(fd)
+            if st.st_size <= 0 or st.st_size > max_bytes:
+                raise BrowserError("screenshot exceeds the configured size limit")
+            header = os.read(fd, 16)
+            if sanitize.magic_image_mime(header) != "image/png":
+                raise BrowserError("browser did not produce a valid PNG screenshot")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
     except BrowserError:
         screenshot.unlink(missing_ok=True)
         raise

@@ -14,6 +14,20 @@ QWEN_PATH="$(command -v qwen 2>/dev/null || true)"
 QWEN_DIR="$(dirname "${QWEN_PATH:-/nonexistent}")"
 BASE_PATH="$QWEN_DIR:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
+xml_escape() {
+  printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g; s/'"'"'/\&apos;/g'
+}
+check_no_ctl() {
+  case "$1" in
+    *$'\n'*|*$'\r'*)
+      echo "ERROR: $2 must not contain newlines" >&2
+      exit 1
+      ;;
+  esac
+}
+check_no_ctl "$DIR" "install directory"
+check_no_ctl "$BASE_PATH" "PATH"
+
 if [ "$ACTION" = "install" ]; then
   # Two loop.py instances double-poll the mailbox and send duplicate replies.
   # A tmux/screen run is a real process too, so pgrep catches every case.
@@ -48,24 +62,30 @@ Darwin)
   fi
   mkdir -p "$HOME/Library/LaunchAgents"
   launchctl unload "$PLIST" 2>/dev/null || true
+  X_LABEL="$(xml_escape "$LABEL")"
+  X_PY="$(xml_escape "$PY")"
+  X_LOOP="$(xml_escape "$LOOP")"
+  X_DIR="$(xml_escape "$DIR")"
+  X_PATH="$(xml_escape "$BASE_PATH")"
+  X_LOG="$(xml_escape "$LOG")"
   cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>$LABEL</string>
+    <key>Label</key><string>$X_LABEL</string>
     <key>ProgramArguments</key>
-    <array><string>$PY</string><string>$LOOP</string></array>
-    <key>WorkingDirectory</key><string>$DIR</string>
+    <array><string>$X_PY</string><string>$X_LOOP</string></array>
+    <key>WorkingDirectory</key><string>$X_DIR</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>ThrottleInterval</key><integer>10</integer>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>PATH</key><string>$BASE_PATH</string>
+        <key>PATH</key><string>$X_PATH</string>
     </dict>
-    <key>StandardOutPath</key><string>$LOG</string>
-    <key>StandardErrorPath</key><string>$LOG</string>
+    <key>StandardOutPath</key><string>$X_LOG</string>
+    <key>StandardErrorPath</key><string>$X_LOG</string>
 </dict>
 </plist>
 EOF

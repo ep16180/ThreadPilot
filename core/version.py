@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "VERSION"
 DEFAULT_REPO = "ep16180/ThreadPilot"
 FETCH_TIMEOUT = 10
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def _read_version_file():
@@ -117,6 +118,9 @@ def latest_release(repo=DEFAULT_REPO, fetch=None):
 
     Drafts and prereleases are excluded by the /releases/latest endpoint.
     """
+    if not _REPO_RE.fullmatch(str(repo or "")):
+        log.warning("update check skipped: invalid repository %r", repo)
+        return None
     fetch = fetch or _http_get_json
     try:
         data = fetch(f"https://api.github.com/repos/{repo}/releases/latest")

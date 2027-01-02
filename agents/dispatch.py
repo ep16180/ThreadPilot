@@ -604,7 +604,7 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
     except Exception as exc:
         raise _RetryLater(str(exc))
 
-    sender_addr = parseaddr(msg.get("From", ""))[1].lower()
+    sender_addr = parse.extract_sender(msg)
     if sender_addr not in ALLOWED_SENDERS:
         log.info("skipping message from non-allowlisted sender %r", sender_addr)
         gmail.mark_message(svc, msg_id, labels[PROCESSED_LABEL])
@@ -803,10 +803,15 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
                 log.warning("skipping oversized attachment %s (%d bytes)", name, len(data))
                 continue
             ensure_private_dir(ATTACHMENT_DIR)
-            path = ATTACHMENT_DIR / f"{thread_id[:8]}-{len(att_paths)}-{name}"
+            tid_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", str(thread_id or ""))[:8] or "msg"
+            safe_name = name
+            if len(safe_name) > 120:
+                stem, suffix = os.path.splitext(safe_name)
+                safe_name = stem[:max(1, 120 - len(suffix))] + suffix[:20]
+            path = ATTACHMENT_DIR / f"{tid_prefix}-{len(att_paths)}-{safe_name}"
             att_paths.append(path)  # before write: cleanup covers partial writes
             write_private(path, data)
-            log.info("attachment saved: %s (%d bytes)", name, len(data))
+            log.info("attachment saved: %s (%d bytes)", safe_name, len(data))
     except Exception:
         # don't leave half-saved attachments behind when extraction fails
         for p in att_paths:

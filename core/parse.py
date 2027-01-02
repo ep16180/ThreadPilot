@@ -3,22 +3,43 @@
 Feature modules get bodies, attachments, and quote-stripping from here;
 nothing in this file knows about agents or the Gmail API.
 """
+import hmac
 import logging
 import os
 import re
 
 from email.header import decode_header, make_header
+from email.utils import getaddresses
 
 log = logging.getLogger("email-agent")
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 
+def extract_sender(msg):
+    """Return the single lowercased sender address from From, or '' if ambiguous."""
+    from_headers = msg.get_all("From", []) if hasattr(msg, "get_all") else [msg.get("From", "")]
+    if len(from_headers) != 1:
+        return ""
+    addresses = getaddresses(from_headers)
+    if len(addresses) != 1:
+        return ""
+    sender = str(addresses[0][1] or "").strip().lower()
+    if not sender or sender.count("@") != 1:
+        return ""
+    return sender
+
+
 def extract_body(msg):
     def decode_part(part):
         payload = part.get_payload(decode=True)
+        if not payload:
+            return ""
         charset = part.get_content_charset() or "utf-8"
-        return payload.decode(charset, "replace")
+        try:
+            return payload.decode(charset, "replace")
+        except (LookupError, ValueError):
+            return payload.decode("utf-8", "replace")
 
     if msg.is_multipart():
         for part in msg.walk():
@@ -47,7 +68,14 @@ def extract_attachments(msg):
             log.warning("attachment part %r had no inline data", filename)
             continue
         if filename:
-            name = os.path.basename(str(make_header(decode_header(str(filename)))))
+            try:
+                raw_name = str(make_header(decode_header(str(filename))))
+            except (LookupError, ValueError, TypeError):
+                raw_name = f"attachment-{len(out)}"
+            raw_name = raw_name.replace("\\", "/").replace("\x00", "")
+            name = os.path.basename(raw_name).strip()
+            if not name or name in (".", ".."):
+                name = f"attachment-{len(out)}"
         else:
             name = f"attachment-{len(out)}"
         out.append((name, data))
@@ -83,6 +111,20 @@ def strip_quoted(text):
     return "\n".join(out).strip()
 
 
+def _constant_time_contains(haystack, needle):
+    hay = str(haystack or "").encode("utf-8")
+    ndl = str(needle or "").encode("utf-8")
+    if not ndl:
+        return True
+    if len(ndl) > len(hay):
+        return False
+    found = False
+    for idx in range(len(hay) - len(ndl) + 1):
+        if hmac.compare_digest(hay[idx:idx + len(ndl)], ndl):
+            found = True
+    return found
+
+
 def message_has_token(text, subject, token):
     """Shared-secret sender gate (config: command_token).
 
@@ -93,7 +135,9 @@ def message_has_token(text, subject, token):
     """
     if not token:
         return True
-    return token in str(text or "") or token in str(subject or "")
+    in_body = _constant_time_contains(text, token)
+    in_subject = _constant_time_contains(subject, token)
+    return in_body or in_subject
 
 
 # ---------- reply commands (/status, /sessions, ...) ----------

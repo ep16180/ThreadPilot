@@ -288,6 +288,7 @@ if [ -z "$EXPECTED_SHA256" ]; then
   EXPECTED_SHA256="$(awk 'NR==1 {print $1}' "$CHECKSUM_FILE")"
 fi
 [ -n "$EXPECTED_SHA256" ] || die "Could not read the expected SHA-256"
+[[ "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || die "Expected SHA-256 is not a valid 64-character hex digest"
 ACTUAL_SHA256="$(sha256 "$ARCHIVE")"
 [ "$ACTUAL_SHA256" = "$EXPECTED_SHA256" ] || die "Checksum mismatch: expected $EXPECTED_SHA256, got $ACTUAL_SHA256"
 log "==> Checksum verified"
@@ -356,8 +357,14 @@ cfg["opencode_auto_approve"] = False
 write_private(path, json.dumps(cfg, indent=2) + "\n")
 PY
 fi
+if [ -L config.json ]; then
+  die "refusing to use a symlink as config.json"
+fi
 chmod 600 config.json
 for file in credentials.json token.json approval_settings.json; do
+  if [ -L "$file" ]; then
+    die "refusing to use a symlink as $file"
+  fi
   if [ -e "$file" ]; then chmod 600 "$file"; fi
 done
 if [ -L agent.log ]; then

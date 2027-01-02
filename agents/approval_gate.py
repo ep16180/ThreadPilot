@@ -55,6 +55,9 @@ def main():
         return 2
 
     rid = uuid.uuid4().hex[:12]
+    if os.path.islink(approvals_dir):
+        sys.stderr.write("approval gate: approvals directory must not be a symlink")
+        return 2
     try:
         os.makedirs(approvals_dir, mode=0o700, exist_ok=True)
         os.chmod(approvals_dir, 0o700)  # request files can hold tool inputs
@@ -80,7 +83,9 @@ def main():
     try:
         while time.monotonic() < deadline:
             try:
-                with open(decision_path) as f:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(decision_path, flags)
+                with os.fdopen(fd, "r") as f:
                     decision = f.read().strip().lower()
             except OSError:
                 decision = ""

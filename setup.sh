@@ -23,8 +23,16 @@ if [ ! -f config.json ]; then
   cp config.example.json config.json
   echo "==> Created config.json — EDIT allowed_senders before running!"
 fi
+if [ -L config.json ]; then
+  echo "error: refusing to use a symlink as config.json" >&2
+  exit 1
+fi
 chmod 600 config.json
 for file in credentials.json token.json approval_settings.json; do
+  if [ -L "$file" ]; then
+    echo "error: refusing to use a symlink as $file" >&2
+    exit 1
+  fi
   if [ -e "$file" ]; then chmod 600 "$file"; fi
 done
 if [ -L agent.log ]; then
