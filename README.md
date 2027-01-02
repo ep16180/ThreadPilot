@@ -251,6 +251,9 @@ subprocesses are stopped with the daemon rather than being changed mid-flight.
 | `seatbelt` | Runs through `sandbox-exec -f <seatbelt_profile>`. The profile must exist and load successfully. Seatbelt does not provide network isolation by itself. |
 | `vm` | Prefixes commands with `vm_command`, allowing execution in a dedicated VM or remote host. |
 
+Verified macOS Seatbelt profiles and the issue #10 verification matrix are in
+[seatbelt/README.md](seatbelt/README.md).
+
 Examples:
 
 ```sh

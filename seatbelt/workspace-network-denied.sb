@@ -1,0 +1,12 @@
+(version 1)
+;; Write isolation plus complete outbound-network denial.
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath "/Users/bananapi/email-agent-workspace")
+  (subpath "/private/tmp")
+  (subpath "/Users/bananapi/.local/share/opencode")
+  (literal "/dev/null")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr"))
+(deny network-outbound)

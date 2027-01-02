@@ -1,0 +1,14 @@
+(version 1)
+;; Allow reads and processes by default; restrict writes to the workspace,
+;; temporary storage, and OpenCode's data directory.
+(allow default)
+(deny file-write*)
+(allow file-write*
+  (subpath "/Users/bananapi/email-agent-workspace")
+  (subpath "/private/tmp")
+  (subpath "/Users/bananapi/.local/share/opencode")
+  (literal "/dev/null")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr"))
+;; Network egress is open for the local Basalt provider. Use a proxy/firewall
+;; or the network-denied profile when outbound access must be restricted.
