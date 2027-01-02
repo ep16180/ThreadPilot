@@ -180,7 +180,8 @@ Edit **`config.json`** (gitignored; `config.example.json` is the template):
 | `model` | `null` | Optional qwen model override (`-m`). |
 | `qwen_args` | `[]` | Extra CLI args appended to every qwen invocation. |
 | `opencode_bin` | `opencode` | Path/name of the opencode binary (resolved via `PATH`). |
-| `opencode_model` | `null` | Optional model override in `provider/model` form (e.g. `anthropic/claude-sonnet-4-5`). |
+| `opencode_agent` | `null` | Optional global OpenCode agent id (for example `plan`); `null` uses OpenCode's default (`build`). |
+| `opencode_model` | `null` | Optional global model override in `provider/model[#variant]` form; `null` selects model #1 automatically. |
 | `opencode_args` | `[]` | Extra CLI args appended to every `opencode run` invocation. |
 | `opencode_timeout` | `null` | Seconds before a stuck opencode run is killed. Defaults to `qwen_timeout`. Note: the opencode *server-side* run can continue after the client is killed — only the CLI process is terminated. |
 | `opencode_auto_approve` | `false` | Deprecated for email runs; `--auto` is never passed because headless clients cannot answer permission prompts. |
@@ -450,11 +451,14 @@ switchable primary modes (numbered — e.g. `build`, `plan`) with descriptions a
 selection, plus visible subagents (informational — subagents run inside an agent, not as a
 primary mode). `/models` (alias `/model`) lists every model from `opencode models` (numbered, current
 marked). Both listings resolve and mark the **current active** value: the thread override if
-set, otherwise opencode's default (`build` for agents; for models, the explicit
-`opencode_model` from `config.json`, else model **#1** from the `opencode models` listing).
-ThreadPilot passes that default explicitly to `opencode run`, so the displayed default and
-the actual run cannot diverge. If the listing is unavailable, OpenCode's configured default
-(read from `opencode debug config`) is used as a fallback.
+set, otherwise the global defaults from `config.json` (`opencode_agent`, defaulting to
+`build` for agents; for models, explicit `opencode_model`, else model **#1** from the
+`opencode models` listing). ThreadPilot passes those defaults explicitly to `opencode run`,
+so the displayed default and the actual run cannot diverge. If the model listing is
+unavailable, OpenCode's configured default (read from `opencode debug config`) is used as
+a fallback. Final replies, progress footers, and `/status` include the active agent/model.
+The global defaults can be changed with `threadpilot agent ...` / `threadpilot model ...`
+or the admin panel's Agent controls; per-thread overrides still win.
 `/agents now` and `/models now` report just the current active agent/model and whether it is
 a thread override or the opencode default. `/agents <n>` and `/models <n>` switch **this
 Gmail thread** to the nth item of the list the user last saw (the same snapshot binding as
@@ -639,8 +643,10 @@ On Linux headless servers, user services survive logout if lingering is enabled:
 
 - The daemon shells out to your configured backend; **model and auth are whatever that CLI
   install is configured with**. For qwen: switch models via `/model` or set `model` in
-  `config.json`. For opencode: `/models` in the TUI or `opencode auth login`; without an
-  explicit `opencode_model` override, the daemon defaults to model #1 in its `/models` list.
+  `config.json`. For opencode: `/models` in the TUI or `opencode auth login`; use
+  `threadpilot agent set <id>` and `threadpilot model set provider/model` (or the admin
+  panel) to change global defaults. Without an explicit `opencode_model` override, the
+  daemon defaults to model #1 in its `/models` list.
   Unsandboxed `user`, `admin`, and `root` profiles retain the real home directory so OpenCode
   can load your providers and authentication config. Isolated profiles use the private
   workspace home and may therefore expose only the backend's built-in models.
@@ -775,6 +781,12 @@ tp daemon status
 tp daemon start --dry-run
 tp daemon stop
 tp daemon restart --dry-run
+tp agent show
+tp agent set plan
+tp agent auto
+tp model show
+tp model set provider/model
+tp model auto
 tp --json status
 tp help
 tp help panel start
@@ -793,9 +805,12 @@ ln -s "$repo/tp" "$HOME/.local/bin/tp"
 `panel stop` targets only panel processes belonging to the selected installation.
 Daemon controls reuse the existing launchd/process safety checks. Add `--dry-run`
 to preview an action without changing state. Use `--root <dir>` to select another
-install and `--json` for machine-readable output. Configuration values and secrets
-are never printed. Use `tp help` for general help or `tp help <command>` for a
-command-specific topic.
+install and `--json` for machine-readable output. Credentials and secrets are never
+printed; status and default commands show only non-secret settings. Use `tp help` for general help or `tp help <command>` for a
+command-specific topic. `agent set` and `model set` change the global OpenCode defaults;
+`agent auto` and `model auto` restore OpenCode's agent default and automatic model #1.
+These changes restart a running daemon so existing sessions inherit them, while explicit
+per-thread `/agents` and `/models` overrides remain unchanged.
 
 Human output uses consistent colors: blue for informational labels, green for
 running/OK, red for failures, yellow for warnings/stopped states, and cyan for

@@ -54,6 +54,7 @@ import json
 import logging
 import os
 import secrets
+import ssl
 import stat
 import subprocess
 import sys
@@ -71,7 +72,7 @@ ROOT = Path.cwd()
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
 from core import version as core_version
-from core import permissions as permission_mod
+from core import agent_settings, permissions as permission_mod
 from core.fsutil import touch_private, write_private
 from core.privacy import PrivacyFormatter
 
@@ -99,6 +100,7 @@ DEFAULTS = {
     "qwen_bin": "qwen",
     "qwen_timeout": 900,
     "opencode_bin": "opencode",
+    "opencode_agent": None,
     "opencode_model": None,
     "opencode_args": [],
     "opencode_timeout": None,
@@ -191,6 +193,14 @@ def _as_optional_permission(value):
     return permission_mod.normalize_optional_level(value)
 
 
+def _as_opencode_agent(value):
+    return agent_settings.normalize_agent(value)
+
+
+def _as_opencode_model(value):
+    return agent_settings.normalize_model(value)
+
+
 def _as_path(value):
     if not isinstance(value, str):
         raise ValueError("expected a path string")
@@ -223,6 +233,8 @@ EDITABLE_FLAGS = {
     "vm_command": _as_string_list,
     "thread_permission_approval": _as_bool,
     "sandbox_command": _as_string_list,
+    "opencode_agent": _as_opencode_agent,
+    "opencode_model": _as_opencode_model,
     "email_images": _as_bool,
     "agent_approval_mode": _as_mode,
     "terminal_approval_mode": _as_mode,
@@ -280,6 +292,14 @@ def config_view(root):
     except ValueError:
         view["effective_agent_permission_level"] = "invalid"
         view["effective_terminal_permission_level"] = "invalid"
+    try:
+        view["opencode_agent"] = agent_settings.normalize_agent(
+            view.get("opencode_agent"))
+        view["opencode_model"] = agent_settings.normalize_model(
+            view.get("opencode_model"))
+    except ValueError:
+        view["opencode_agent"] = "invalid"
+        view["opencode_model"] = "invalid"
     return view
 
 
@@ -457,13 +477,14 @@ _PERMISSION_PROFILE_KEYS = frozenset({
     "permission_level", "agent_permission_level", "terminal_permission_level",
     "seatbelt_profile", "vm_command", "sandbox_command",
 })
+_RESTART_KEYS = _PERMISSION_KEYS | {"opencode_agent", "opencode_model"}
 
 
 def write_flags(root, patch, restart=False):
     """Validate + apply a config patch atomically (mode 0600).
 
-    When ``restart`` is requested for an execution-policy key, restart a
-    running daemon so every existing session immediately uses the new policy.
+    When ``restart`` is requested for an execution-policy or OpenCode default
+    key, restart a running daemon so every existing session immediately uses it.
     Returns ``(changes, error)``; a saved config with a failed restart is
     reported as an error rather than silently leaving the old policy active.
     """
@@ -471,7 +492,7 @@ def write_flags(root, patch, restart=False):
         return {}, "body must be a non-empty JSON object"
     with _flags_lock:
         changes, error = _write_flags_unlocked(root, patch)
-        if error or not restart or not _PERMISSION_KEYS.intersection(changes):
+        if error or not restart or not _RESTART_KEYS.intersection(changes):
             return changes, error
         ok, message, _ = _restart_after_permission_change(root)
         if not ok:
@@ -914,10 +935,10 @@ def tailscale_dns_name():
 # password gate
 #
 # Every page and API call requires a session; sign-in sets an HttpOnly,
-# Secure, SameSite=Lax cookie. Fail-closed: the panel refuses to start when
-# `panel_password` is unset/empty in config.json, and login always fails
-# when no password is configured. Sessions live in memory only — restarting
-# the panel signs everyone out.
+# SameSite=Lax cookie (Secure is added for HTTPS requests). Fail-closed: the
+# panel refuses to start when `panel_password` is unset/empty in config.json,
+# and login always fails when no password is configured. Sessions live in memory
+# only — restarting the panel signs everyone out.
 # ---------------------------------------------------------------------------
 
 SESSION_COOKIE = "panel_session"
@@ -1040,13 +1061,15 @@ def clear_login_failures(ip):
         _failures.pop(ip, None)
 
 
-def session_cookie(token):
-    return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; "
+def session_cookie(token, secure=True):
+    secure_attribute = "; Secure" if secure else ""
+    return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly{secure_attribute}; "
             f"SameSite=Lax; Max-Age={SESSION_TTL}")
 
 
-def cleared_cookie():
-    return (f"{SESSION_COOKIE}=; Path=/; HttpOnly; Secure; "
+def cleared_cookie(secure=True):
+    secure_attribute = "; Secure" if secure else ""
+    return (f"{SESSION_COOKIE}=; Path=/; HttpOnly{secure_attribute}; "
             f"SameSite=Lax; Max-Age=0")
 
 
@@ -1421,6 +1444,13 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _cookie(self, name):
         return cookie_value(self.headers.get("Cookie"), name)
 
+    def _secure_cookie(self):
+        """Whether this request can retain a Secure session cookie."""
+        forwarded = self.headers.get("X-Forwarded-Proto", "")
+        if forwarded:
+            return forwarded.split(",", 1)[0].strip().lower() == "https"
+        return isinstance(self.connection, ssl.SSLSocket)
+
     def _client_ip(self):
         return self.client_address[0] if self.client_address else "?"
 
@@ -1466,7 +1496,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         log.info("login OK for %s", ip)
         token = issue_session()
         self._send(200, json.dumps({"ok": True, "csrf": session_csrf(token)}),
-                   extra_headers=[("Set-Cookie", session_cookie(token))])
+                   extra_headers=[("Set-Cookie", session_cookie(
+                       token, secure=self._secure_cookie()))])
 
     def _preview_error(self, code, message):
         """Browser-facing error page for /preview (never JSON: this route is
@@ -1652,7 +1683,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             if token:
                 drop_session(token)
             self._send(200, json.dumps({"ok": True}),
-                       extra_headers=[("Set-Cookie", cleared_cookie())])
+                       extra_headers=[("Set-Cookie", cleared_cookie(
+                           secure=self._secure_cookie()))])
             return
         if route in ("/api/daemon/start", "/api/daemon/stop",
                      "/api/daemon/restart"):

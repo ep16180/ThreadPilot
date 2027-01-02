@@ -13,6 +13,7 @@
   "qwen_args": [],
   "model": null,
   "opencode_bin": "opencode",
+  "opencode_agent": null,
   "opencode_model": null,
   "opencode_args": [],
   "opencode_timeout": null,

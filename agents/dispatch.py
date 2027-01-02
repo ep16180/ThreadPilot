@@ -81,6 +81,23 @@ from pathlib import Path
 
 log = logging.getLogger("email-agent")
 
+
+def _resolve_backend_default(backend, resolver_name, attr_name):
+    """Resolve an optional backend default without blocking an agent run."""
+    if backend is None:
+        return None
+    resolver = getattr(backend, resolver_name, None)
+    if callable(resolver):
+        try:
+            value = resolver()
+        except Exception:
+            value = None
+        if value:
+            return str(value)
+    value = getattr(backend, attr_name, None)
+    return str(value) if value else None
+
+
 # summary footers link to the admin panel when panel_url is configured
 # (validated http/https in core.config)
 tui.PANEL_URL = PANEL_URL
@@ -830,8 +847,13 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
     # run state powers /status, /tail, resource budgets and the TUI digests;
     # the Agent/Active label shows the thread as "running" on the Gmail board
     pref_info = sessions.session_info(thread_sessions.get(thread_id))
+    active_agent = (pref_info.get("agent") or _resolve_backend_default(
+        backend, "resolve_default_agent", "default_agent"))
+    active_model = (pref_info.get("model") or _resolve_backend_default(
+        backend, "resolve_default_model", "default_model"))
     state = runstate.begin(thread_id, subject, session_id, backend.name,
-                           limits=budgets.effective_limits(pref_info))
+                           limits=budgets.effective_limits(pref_info),
+                           agent=active_agent, model=active_model)
     ui.apply_status(svc, labels, msg_id, "active",
                     remove=[STATUS_LABELS["done"], STATUS_LABELS["error"],
                             STATUS_LABELS["waiting"]])
@@ -897,10 +919,12 @@ def _handle_message(svc, ref, labels, thread_sessions, backend):
         manager.start()
     session_out = {}
     run_kwargs = {}
-    if pref_info.get("agent"):
-        run_kwargs["agent"] = pref_info["agent"]
-    if pref_info.get("model"):
-        run_kwargs["model"] = pref_info["model"]
+    if pref_info.get("agent") or callable(
+            getattr(backend, "resolve_default_agent", None)):
+        run_kwargs["agent"] = active_agent
+    if pref_info.get("model") or callable(
+            getattr(backend, "resolve_default_model", None)):
+        run_kwargs["model"] = active_model
     try:
         summary = backend.run_agent(prompt, session_id, resume, attachments=att_paths,
                                     on_event=on_event,

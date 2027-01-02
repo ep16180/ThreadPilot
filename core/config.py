@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import budgets, command_tokens, permissions
+from . import agent_settings, budgets, command_tokens, permissions
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_FILE = ROOT / "config.json"
@@ -46,6 +46,7 @@ DEFAULTS = {
     "qwen_bin": "qwen",
     "qwen_timeout": 900,
     "opencode_bin": "opencode",
+    "opencode_agent": None,      # optional OpenCode agent id; null uses OpenCode's default
     "opencode_model": None,      # optional provider/model override (e.g. anthropic/claude-sonnet-4-5)
     "opencode_args": [],         # extra CLI args appended to every opencode run
     "opencode_timeout": None,    # agent-run timeout; defaults to qwen_timeout
@@ -183,6 +184,13 @@ def load_config(path=None):
             cfg.get("permission_level") or "custom")
         for key in ("agent_permission_level", "terminal_permission_level"):
             cfg[key] = permissions.normalize_optional_level(cfg.get(key))
+    except ValueError as exc:
+        raise SystemExit(f"config.json: {exc}")
+    try:
+        cfg["opencode_agent"] = agent_settings.normalize_agent(
+            cfg.get("opencode_agent"))
+        cfg["opencode_model"] = agent_settings.normalize_model(
+            cfg.get("opencode_model"))
     except ValueError as exc:
         raise SystemExit(f"config.json: {exc}")
     profile = cfg.get("seatbelt_profile") or ""

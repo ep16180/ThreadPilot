@@ -170,11 +170,26 @@ def rate_line(state):
     return " · ".join(parts)
 
 
+def _execution_details(state):
+    """Return the selected agent/model for run reply footers and status."""
+    if state is None:
+        return []
+    details = []
+    if getattr(state, "agent", None):
+        details.append(f"agent: {state.agent}")
+    if getattr(state, "model", None):
+        details.append(f"model: {state.model}")
+    return details
+
+
 def _footer(state=None, extra=""):
     if state is not None:
         base = (f"v{version.CURRENT_VERSION} [{MODE_LABEL}] · "
                 f"tokens {state.tokens_in:,} in / {state.tokens_out:,} out · "
                 f"steps {state.steps} · cost ${state.cost:.3f}")
+        details = _execution_details(state)
+        if details:
+            base += " · " + " · ".join(details)
         rates = rate_line(state)
         if rates:
             base += " · " + rates
@@ -346,9 +361,11 @@ def render_status(state, info=None):
         return _plain_block("status", lines), _page(
             _header(None, "status", subject=info.get("title")),
             [(_pre("\n".join(lines), BODY_FG), BORDER)], _footer())
+    execution = _execution_details(state)
     lines = [
         f"mode:      {_mode_text(info)}",
         f"backend:   {state.backend}",
+        *execution,
         f"session:   {state.session_id}",
         f"status:    {state.status}",
         f"started:   {_clock(state.started)}  ({state.duration()}s ago)",
@@ -775,7 +792,13 @@ def _plain_footer(state):
     reminder = version.reminder_short()
     if reminder:
         base += " · " + reminder
-    return base + " · /status /sessions /tail /stop /help --"
+    footer = base + " · /status /sessions /tail /stop /help --"
+    details = _execution_details(state)
+    if details:
+        # Keep each execution detail on its own bounded plain-text line.
+        footer += "\n" + "\n".join(
+            "-- " + _trunc(detail, 100) + " --" for detail in details)
+    return footer
 
 
 def _plain_block(title, lines):

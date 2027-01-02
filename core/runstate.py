@@ -17,11 +17,14 @@ MAX_TOOLS = 50           # tool log depth for the summary email
 
 
 class RunState:
-    def __init__(self, thread_id, subject, session_id, backend, limits=None):
+    def __init__(self, thread_id, subject, session_id, backend, limits=None,
+                 agent=None, model=None):
         self.thread_id = thread_id
         self.subject = subject
         self.session_id = session_id
         self.backend = backend
+        self.agent = agent
+        self.model = model
         self.started = time.time()
         self.last_activity = time.time()
         self.status = "running"   # running | done | error | timeout | stopped | budget_exceeded
@@ -51,10 +54,12 @@ _lock = threading.RLock()
 _runs = {}
 
 
-def begin(thread_id, subject, session_id, backend, limits=None):
+def begin(thread_id, subject, session_id, backend, limits=None,
+          agent=None, model=None):
     """Start (or restart) the run state for a thread; returns the RunState."""
     with _lock:
-        state = RunState(thread_id, subject, session_id, backend, limits=limits)
+        state = RunState(thread_id, subject, session_id, backend, limits=limits,
+                         agent=agent, model=model)
         _runs[thread_id] = state
         return state
 

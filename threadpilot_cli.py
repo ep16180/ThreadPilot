@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Command-line interface for ThreadPilot.
 
-The CLI exposes status, health, process controls, and global permission
-controls. It never prints configuration values, credentials, tokens, or logs.
+The CLI exposes status, health, process controls, global permission controls,
+and OpenCode agent/model defaults. It never prints credentials, tokens, or logs.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from admin import panel
-from core import permissions as permission_mod
+from core import agent_settings, permissions as permission_mod
 from core.fsutil import touch_private
 
 PRIVATE_FILES = (
@@ -529,6 +529,45 @@ def _print_permission(report: dict, style: Style) -> None:
     print(f"{style.paint('thread approval', 'info')}: {approval}")
 
 
+def _defaults_report(root: Path) -> dict:
+    config = panel.read_config_file(root)
+    if config.get("_parse_error"):
+        raise ValueError("config.json is not valid JSON")
+    agent = agent_settings.normalize_agent(config.get("opencode_agent"))
+    model = agent_settings.normalize_model(config.get("opencode_model"))
+    return {
+        "agent": agent or "build",
+        "model": model,
+        "model_auto": model is None,
+    }
+
+
+def _set_default(root: Path, kind: str, value) -> dict:
+    if kind not in ("agent", "model"):
+        raise ValueError("default target must be agent or model")
+    if isinstance(value, str) and value.strip().lower() in {
+            "auto", "default", "null", "none"}:
+        value = None
+    if kind == "agent":
+        normalized = agent_settings.normalize_agent(value)
+        patch = {"opencode_agent": normalized}
+    else:
+        normalized = agent_settings.normalize_model(value)
+        patch = {"opencode_model": normalized}
+    _, error = panel.write_flags(root, patch, restart=True)
+    if error:
+        raise ValueError(error)
+    return _defaults_report(root)
+
+
+def _print_defaults(report: dict, style: Style, kind: str) -> None:
+    if kind == "agent":
+        print(f"{style.paint('default agent', 'info')}: {report['agent']}")
+    else:
+        model = report["model"] or "auto (#1)"
+        print(f"{style.paint('default model', 'info')}: {model}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).name,
@@ -605,6 +644,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     permission_approval.add_argument("value", choices=("on", "off"))
 
+    def add_default_commands(name, help_text):
+        parser = commands.add_parser(name, help=help_text)
+        subcommands = parser.add_subparsers(
+            dest="defaults_command", required=True)
+        subcommands.add_parser("show", help=f"show the global {name} default")
+        set_parser = subcommands.add_parser(
+            "set", help=f"set the global {name} default")
+        set_parser.add_argument("value", help="value, or auto/default/null/none")
+        subcommands.add_parser("auto", help=f"restore the automatic {name} default")
+        return parser, subcommands
+
+    agent_parser, agent_commands = add_default_commands(
+        "agent", "show or set the global OpenCode agent default")
+    model_parser, model_commands = add_default_commands(
+        "model", "show or set the global OpenCode model default")
+
     help_parser = commands.add_parser(
         "help", help="show general or command-specific help",
     )
@@ -630,6 +685,14 @@ def build_parser() -> argparse.ArgumentParser:
         "permission show": permission_commands.choices["show"],
         "permission set": permission_set,
         "permission approval": permission_approval,
+        "agent": agent_parser,
+        "agent show": agent_commands.choices["show"],
+        "agent set": agent_commands.choices["set"],
+        "agent auto": agent_commands.choices["auto"],
+        "model": model_parser,
+        "model show": model_commands.choices["show"],
+        "model set": model_commands.choices["set"],
+        "model auto": model_commands.choices["auto"],
     })
     parser.help_targets = help_targets
     return parser
@@ -648,6 +711,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: unknown help topic: {path}", file=sys.stderr)
                 return 2
             target.print_help()
+            return 0
+        if args.command in ("agent", "model"):
+            kind = args.command
+            if args.defaults_command == "show":
+                report = _defaults_report(root)
+            elif args.defaults_command == "set":
+                report = _set_default(root, kind, args.value)
+            elif args.defaults_command == "auto":
+                report = _set_default(root, kind, None)
+            else:
+                return 2
+            if args.json:
+                print(json.dumps({"ok": True, "defaults": report},
+                                 sort_keys=True, default=str))
+            else:
+                _print_defaults(report, style, kind)
             return 0
         if args.command == "permission":
             if args.permission_command == "show":

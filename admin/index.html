@@ -191,7 +191,7 @@
 </header>
 
 <main>
-  <h2>Control flags <span class="muted">(permission changes restart a running daemon automatically)</span></h2>
+  <h2>Control flags <span class="muted">(execution and default changes restart a running daemon automatically)</span></h2>
   <div class="cards">
     <div class="card">
       <h3>Agent</h3>
@@ -210,6 +210,14 @@
           <option value="seatbelt">Seatbelt</option>
           <option value="vm">VM</option>
         </select>
+      </div>
+      <div class="row">
+        <label>Default agent <span class="muted">(blank = OpenCode default)</span></label>
+        <input type="text" id="opencode_agent" placeholder="build" style="width:230px; max-width:100%;">
+      </div>
+      <div class="row">
+        <label>Default model <span class="muted">(blank = automatic #1)</span></label>
+        <input type="text" id="opencode_model" placeholder="provider/model" style="width:230px; max-width:100%;">
       </div>
       <div class="row">
         <label>Email images <span class="muted">(CID attachments)</span></label>
@@ -517,6 +525,8 @@ function renderConfig(cfg) {
   $("#permission_level").value = cfg.permission_level || "custom";
   $("#agent_permission_level").value = cfg.agent_permission_level || "";
   $("#terminal_permission_level").value = cfg.terminal_permission_level || "";
+  $("#opencode_agent").value = cfg.opencode_agent || "";
+  $("#opencode_model").value = cfg.opencode_model || "";
   $("#thread_permission_approval").checked = !!cfg.thread_permission_approval;
   $("#seatbelt_profile").value = cfg.seatbelt_profile || "";
   $("#vm_command").value = JSON.stringify(cfg.vm_command || []);
@@ -723,6 +733,8 @@ $("#terminal_enabled").addEventListener("change", (e) => postFlags({terminal_ena
 $("#permission_level").addEventListener("change", (e) => postFlags({permission_level: e.target.value}));
 $("#agent_permission_level").addEventListener("change", (e) => postFlags({agent_permission_level: e.target.value || null}));
 $("#terminal_permission_level").addEventListener("change", (e) => postFlags({terminal_permission_level: e.target.value || null}));
+$("#opencode_agent").addEventListener("change", (e) => postFlags({opencode_agent: e.target.value || null}));
+$("#opencode_model").addEventListener("change", (e) => postFlags({opencode_model: e.target.value || null}));
 $("#thread_permission_approval").addEventListener("change", (e) => postFlags({thread_permission_approval: e.target.checked}));
 $("#seatbelt_profile").addEventListener("change", (e) => postFlags({seatbelt_profile: e.target.value}));
 $("#vm_command").addEventListener("change", (e) => {

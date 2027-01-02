@@ -4,8 +4,8 @@ Talks to the opencode CLI as a subprocess (v2 `run --format json` event
 stream) and is driven by agents/dispatch.py as a backend. Per-thread
 conversations map to opencode sessions: each email thread gets one
 `ses_...` session id, passed via --session (created on first use, continued
-afterwards). Agent and model overrides selected per thread are passed via
---agent / --model.
+afterwards). Global defaults and per-thread overrides selected through ThreadPilot are
+passed via --agent / --model.
 """
 import json
 import logging
@@ -31,7 +31,7 @@ name = "opencode"
 timeout = OPENCODE_TIMEOUT
 supports_approvals = False  # email approval gates are qwen-hook based
 default_model = CFG.get("opencode_model")
-default_agent = "build"  # opencode's built-in default primary agent
+default_agent = CFG.get("opencode_agent") or "build"
 
 
 def new_session_id():
@@ -158,6 +158,12 @@ def list_models():
     return out
 
 
+def resolve_default_agent():
+    """Return the OpenCode agent used when a thread has no agent override."""
+    configured = CFG.get("opencode_agent")
+    return str(configured) if configured else "build"
+
+
 def resolve_default_model():
     """Return the model used when a thread has no model override.
 
@@ -233,8 +239,9 @@ def delete_session(session_id):
 def build_args(session_id, attachments=(), title=None, agent=None, model=None):
     if str(session_id).startswith("-"):
         raise ValueError(f"invalid session id: {session_id!r}")
-    if agent and str(agent).startswith("-"):
-        raise ValueError(f"invalid agent override: {agent!r}")
+    effective_agent = agent or CFG.get("opencode_agent")
+    if effective_agent and str(effective_agent).startswith("-"):
+        raise ValueError(f"invalid agent override: {effective_agent!r}")
     effective_model = model or resolve_default_model()
     if effective_model and str(effective_model).startswith("-"):
         raise ValueError(f"invalid model override: {effective_model!r}")
@@ -244,8 +251,8 @@ def build_args(session_id, attachments=(), title=None, agent=None, model=None):
     # permission prompts, and auto-approve would bypass email approval gates.
     if effective_model:
         base += ["--model", str(effective_model)]
-    if agent:
-        base += ["--agent", str(agent)]
+    if effective_agent:
+        base += ["--agent", str(effective_agent)]
     base += [str(a) for a in CFG.get("opencode_args") or []
              if str(a).split("=", 1)[0] != "--auto"]
     for path in attachments:

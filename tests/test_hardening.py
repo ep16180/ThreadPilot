@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Focused regressions for update, panel, DKIM, image, and browser hardening."""
+import http.cookiejar
 import ipaddress
 import json
 import select
@@ -122,9 +123,11 @@ class HardeningTests(unittest.TestCase):
             self.assertIn("requirements.lock", message)
             self.assertEqual(run.call_count, 2)
 
-    def test_panel_cookies_are_secure(self):
+    def test_panel_cookies_are_secure_only_for_https(self):
         self.assertIn("Secure", panel.session_cookie("token"))
         self.assertIn("Secure", panel.cleared_cookie())
+        self.assertNotIn("Secure", panel.session_cookie("token", secure=False))
+        self.assertNotIn("Secure", panel.cleared_cookie(secure=False))
 
     def test_dkim_requires_valid_matching_from_domain_signature(self):
         raw = (b"From: sender@example.com\r\n"
@@ -739,8 +742,38 @@ class HardeningTests(unittest.TestCase):
                     "/api/logout", data=b"{}",
                     headers={"Cookie": cookie, "X-CSRF-Token": csrf})
                 self.assertEqual(code, 200)
-                self.assertIn("Secure", headers["Set-Cookie"])
+                self.assertNotIn("Secure", headers["Set-Cookie"])
                 self.assertFalse(panel.session_valid(token))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+    def test_http_login_cookie_jar_authenticates_dashboard(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config.json").write_text(json.dumps({"panel_password": "pw"}))
+            server = panel.ThreadingHTTPServer(
+                ("127.0.0.1", 0), panel.make_handler(root, None))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            jar = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(jar))
+            try:
+                request = urllib.request.Request(
+                    base + "/api/login",
+                    data=json.dumps({"password": "pw"}).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                with opener.open(request, timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(len(jar), 1)
+                with opener.open(base + "/", timeout=5) as response:
+                    body = response.read().decode()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn('id="agent_enabled"', body)
+                    self.assertNotIn('<form id="f"', body)
             finally:
                 server.shutdown()
                 server.server_close()

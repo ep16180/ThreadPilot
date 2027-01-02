@@ -920,6 +920,17 @@ check("header box art in html only", "┌" in html_s)
 check("plain summary lines bounded", all(len(line) <= 120 for line in plain_s.splitlines()),
       # 120: the mode badge in the footer ("[agent mode]") adds ~13 chars
       str([len(l) for l in plain_s.splitlines()]))
+st_model = runstate_mod.begin("t-model-footer", "subj", "ses_model_footer", "opencode",
+                              agent="plan", model="vendor/model-a")
+plain_model, html_model = tui_mod.render_summary(st_model, "answer", "done")
+check("summary footer states active agent and model",
+      "agent: plan" in plain_model and "model: vendor/model-a" in plain_model
+      and "agent: plan" in html_model and "model: vendor/model-a" in html_model,
+      plain_model[-300:])
+plain_model_status, _ = tui_mod.render_status(st_model, {})
+check("status states active agent and model",
+      "agent: plan" in plain_model_status and "model: vendor/model-a" in plain_model_status,
+      plain_model_status[:400])
 
 plain_d, html_d = tui_mod.render_digest(
     st, [("tool", {"name": "bash", "input": {"command": "npm test"}}),
@@ -2723,8 +2734,23 @@ sys.exit(2)
         check("opencode default_agent is build",
               opencode.default_agent == "build", opencode.default_agent)
         orig_oc_model = opencode.CFG.get("opencode_model")
+        orig_oc_agent = opencode.CFG.get("opencode_agent")
         try:
             opencode.CFG["opencode_model"] = None
+            opencode.CFG["opencode_agent"] = None
+            check("resolve_default_agent uses OpenCode build default",
+                  opencode.resolve_default_agent() == "build",
+                  str(opencode.resolve_default_agent()))
+            opencode.CFG["opencode_agent"] = "plan"
+            check("resolve_default_agent uses configured agent",
+                  opencode.resolve_default_agent() == "plan",
+                  str(opencode.resolve_default_agent()))
+            default_agent_args = opencode.build_args(
+                "ses_agent_default", model="vendor/model-a")
+            check("build_args passes configured default agent",
+                  default_agent_args[default_agent_args.index("--agent") + 1] == "plan",
+                  str(default_agent_args))
+            opencode.CFG["opencode_agent"] = None
             check("opencode_config_model reads config default",
                   opencode.opencode_config_model() == "basalt/qwen4",
                   str(opencode.opencode_config_model()))
@@ -2743,6 +2769,7 @@ sys.exit(2)
                   opencode.resolve_default_model() is None)
         finally:
             opencode.CFG["opencode_model"] = orig_oc_model
+            opencode.CFG["opencode_agent"] = orig_oc_agent
         opencode.OPENCODE_BIN = str(fake_meta_fail)
         for fn, label in ((opencode.list_agents, "agents"),
                           (opencode.list_models, "models")):
@@ -2962,6 +2989,9 @@ with tempfile.TemporaryDirectory() as tdMC:
               str(MetaBackend.RUNS[-1:]))
         check("override run still answered",
               any("META ANSWER" in s for s in meta_sends), str(meta_sends)[:120])
+        check("reply footer states active thread model",
+              any("model: vendor/m2" in s for s in meta_sends),
+              str(meta_sends)[-300:])
 
         # snapshot binding: /agents listing then reorder -> old #2 wins
         tsSnap = {}
